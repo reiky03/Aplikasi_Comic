@@ -4,10 +4,11 @@ import 'package:http/http.dart' as http;
 
 import '../data/kizen_http_client.dart';
 import '../data/source_session_store.dart';
+import 'genre_extractor.dart';
 import 'manga_source.dart';
 
 /// Parser khusus untuk Softkomik (Next.js SSR).
-class SoftkomikSource implements MangaSource {
+class SoftkomikSource implements MangaSource, GenreCatalogSource {
   SoftkomikSource({
     this.name = 'Softkomik',
     this.baseUrl = 'https://softkomik.app',
@@ -21,6 +22,31 @@ class SoftkomikSource implements MangaSource {
   final String baseUrl;
 
   final http.Client _client;
+  List<String>? _cachedGenres;
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async {
+    final cached = _cachedGenres;
+    if (cached != null && cached.isNotEmpty) return cached;
+    for (final path in const ['/komik/list', '/']) {
+      try {
+        final doc = await _get(_resolve(path));
+        final extracted = extractGenresFromDocument(
+          doc,
+          baseUri: Uri.tryParse(_canonicalBaseUrl),
+        );
+        if (extracted.isNotEmpty) {
+          _cachedGenres = List<String>.unmodifiable(
+            extracted.map((g) => g.name),
+          );
+          return _cachedGenres!;
+        }
+      } on MangaSourceWebViewException {
+        return const [];
+      } catch (_) {}
+    }
+    return _cachedGenres ?? const [];
+  }
 
   String get _canonicalBaseUrl {
     final lower = baseUrl.toLowerCase();

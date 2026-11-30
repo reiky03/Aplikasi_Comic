@@ -5428,3 +5428,38 @@ Verifikasi:
    - `flutter build web --dart-define=FAKE_AUTH=true --no-web-resources-cdn`: Berhasil compile (`✓ Built build/web`).
    - Pembersihan cache build (`rm -rf build/app .dart_tool/flutter_build`) dan build APK release Android bersih (`flutter build apk --release`): Berhasil ter-build (`build/app/outputs/flutter-apk/app-release.apk`, 70.2MB, SHA-256: `c1a39babc6f747033a1c195f840fd28947d74e2e2cab99394cadeb34dada7e59`).
    - Inspeksi biner `lib/arm64-v8a/libapp.so`: String `Kizen v2.0.0` dan `v2.0.0 (38)` terverifikasi tertanam bersih.
+
+---
+
+### 2026-11-30 (Part 4) — Rilis v2.0.1 (Build 39): Filter Genre Dinamis Mengikuti Website Sumber Komik
+
+**Kebutuhan User**:
+- "itu isian filternya genre genre itu ditampilkan berdasarkan apa saja genre yang disediakan sama web komknya kan? gas beb buatkan untuk versi 2.0.1"
+
+**Root Cause Sebelumnya**:
+- Pada `v2.0.0`, daftar chip cepat (`_baseQuickGenres`) dan sheet Filter (`kStandardGenres`) di [`source_detail_screen.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/features/browse/source_detail_screen.dart) masih statis bawaan aplikasi (32 genre standar), belum mengambil daftar taksonomi genre asli dari masing-masing website sumber.
+- Selain itu, saat user menekan nama genre persis (mis. `Action` atau `Murim`), parser pencarian (`MangaThemesiaSource`, `MadaraSource`, `NatsuIdSource`, `UniversalHtmlSource`) terlebih dahulu menembak `?title=` / `?s=` (yang bisa mencocokkan komik berjudul mirip nama genre sehingga fallback arsip `/genres/<slug>/` tidak pernah terpicu).
+
+**Solusi & Perubahan Per-File**:
+1. **Kontrak & Utilitas Ekstraksi Genre Terpadu**:
+   - [`manga_source.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/manga_source.dart): Menambahkan kontrak opsional `GenreCatalogSource` (`fetchAvailableGenres()`) beserta helper aman `fetchSourceGenresSafely(MangaSource?)` agar seluruh parser & mock test lama tetap kompatibel 100%.
+   - [`genre_extractor.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/genre_extractor.dart) (baru): Helper tunggal untuk mengekstrak & menormalkan label + slug genre dari DOM HTML (`ul.genrez`, checkbox `genre`, `<select>` genre, tautan `/genres/`, `/genre/`, `/manga-genre/`, `/genre=`) maupun berbagai format payload JSON API (`List`, `{data: [...]}`, `{genres: [...]}`), membersihkan noise UI dan badge hitungan `(42)`/`[18]`.
+2. **Dukungan `fetchAvailableGenres()` & Genre-Aware Search Seluruh Parser**:
+   - [`mangathemesia_source.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/mangathemesia_source.dart): Meng-cache genre & slug otomatis saat halaman `/manga/` atau `/daftar-komik/` di-parse (**0 request tambahan** saat daftar komik sudah termuat), serta memprioritaskan arsip `/genres/<slug>/`, `?genre[]=<slug>`, dan `?genre=<slug>` lebih dulu jika query cocok dengan genre resmi situs.
+   - [`madara_source.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/madara_source.dart): Membaca WP REST taxonomy `/wp-json/wp/v2/wp-manga-genre?per_page=100` dan form filter HTML, lalu memprioritaskan `/manga-genre/<slug>/` saat filter genre dipilih.
+   - [`natsuid_source.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/natsuid_source.dart): Mengambil `/wp-json/wp/v2/genre?per_page=100` (menyimpan term `id` WordPress asli), fallback HTML beranda, serta memfilter lewat `/wp-json/wp/v2/manga?genre=<id>` lebih dulu saat genre term ID tersedia.
+   - [`universal_html_source.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/universal_html_source.dart): Menyimpan genre hasil parse halaman katalog (`/` hingga `/genres/` & WP REST taxonomy) dengan cache HTML 45 detik + Cloudflare early-exit, dan mendahulukan URL genre situs yang ditemukan sebelum pencarian `?s=`.
+   - [`shinigami_source.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/shinigami_source.dart), [`asura_source.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/asura_source.dart), [`mangafire_source.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/mangafire_source.dart), [`komiku_source.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/komiku_source.dart), [`softkomik_source.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/softkomik_source.dart), [`sveltekit_comic_source.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/sveltekit_comic_source.dart), [`doujindesu_source.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/doujindesu_source.dart), [`imhentai_source.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/imhentai_source.dart): Semuanya mengimplementasikan `GenreCatalogSource` dengan cache per-instance.
+   - [`adaptive_source.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/adaptive_source.dart), [`alternative_source_methods.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/alternative_source_methods.dart), [`extension_runtime_source.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/sources/extension_runtime_source.dart): Mendelegasikan `fetchAvailableGenres()` ke strategi aktif terbaiknya terlebih dahulu.
+3. **UI Filter Dinamis Live-Update di [`source_detail_screen.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/features/browse/source_detail_screen.dart)**:
+   - Menambahkan helper `computeDisplayGenreCatalog` dan `computeQuickGenres` (`@visibleForTesting`).
+   - Quick Genre Bar dan `_GenreFilterSheet` kini memantau `ValueNotifier<GenreCatalogSnapshot>`: begitu daftar genre web selesai dimuat, chip bar dan sheet filter langsung diperbarui secara live menampilkan genre asli dari website tersebut dengan badge `Sesuai web (N)`, dan fallback rapi ke daftar standar (plus tombol `Ambil dari web`) jika situs tidak menyediakan daftar genre / diblokir Cloudflare.
+4. **Versi & Dokumentasi**:
+   - Bump [`pubspec.yaml`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/pubspec.yaml) ke `2.0.1+39`, [`about_screen.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/features/settings/about_screen.dart) ke `kAppVersion = '2.0.1'`, `kAppBuild = '39'`, dan pembaruan tautan APK + deskripsi fitur di [`README.md`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/README.md).
+
+**Verifikasi**:
+- Penambahan [`genre_extractor_test.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/test/sources/genre_extractor_test.dart) dan perluasan [`source_detail_screen_test.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/test/features/browse/source_detail_screen_test.dart) (widget test genre web dinamis & unit test helper).
+- `flutter analyze`: Nol issue.
+- `flutter test -j 1`: `230` passed, `3` skipped (WebView snapshots), `0` failed.
+- `flutter build web --dart-define=FAKE_AUTH=true --no-web-resources-cdn`: Berhasil compile (`✓ Built build/web`).
+- `flutter build apk --release`: Berhasil build `build/app/outputs/flutter-apk/app-release.apk` (`70.6MB`, disalin ke `kizen-v2.0.1.apk`, SHA-256: `deda63e37f1b431f6d289e90959f0c1dbb67e058fb1af2776945aee0eb873f25`); biner `libapp.so` terverifikasi mengandung `2.0.1`, `39`, dan `Sesuai web`.

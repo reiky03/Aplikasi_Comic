@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 
 import '../data/kizen_http_client.dart';
 import '../data/source_session_store.dart';
+import 'genre_extractor.dart';
 import 'manga_source.dart';
 
 /// Parser native untuk situs bertema WordPress "MangaThemesia" (dipakai
@@ -11,7 +12,7 @@ import 'manga_source.dart';
 /// `lib-multisrc/mangathemesia` di `keiyoushi/extensions-source`.
 /// Reusable: cukup buat instance baru dengan [baseUrl]/[name] beda untuk
 /// situs MangaThemesia lain.
-class MangaThemesiaSource implements MangaSource {
+class MangaThemesiaSource implements MangaSource, GenreCatalogSource {
   MangaThemesiaSource({
     required this.name,
     required this.baseUrl,
@@ -25,6 +26,46 @@ class MangaThemesiaSource implements MangaSource {
   final String baseUrl;
 
   final http.Client _client;
+  List<String>? _cachedGenres;
+  final Map<String, String> _genreSlugs = {};
+
+  void _recordGenresFromDoc(Document document) {
+    final extracted = extractGenresFromDocument(
+      document,
+      baseUri: Uri.tryParse(baseUrl),
+    );
+    if (extracted.isEmpty) return;
+    final names = <String>[...?_cachedGenres];
+    for (final entry in extracted) {
+      final key = entry.name.toLowerCase();
+      final slug = entry.slug;
+      if (slug != null && slug.isNotEmpty) {
+        _genreSlugs[key] = slug;
+      }
+      if (!names.any((n) => n.toLowerCase() == key)) {
+        names.add(entry.name);
+      }
+    }
+    _cachedGenres = sortAndDedupeGenreNames(names);
+  }
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async {
+    final cached = _cachedGenres;
+    if (cached != null && cached.isNotEmpty) return cached;
+    for (final path in const ['/manga/', '/daftar-komik/', '/genres/', '/']) {
+      try {
+        final doc = await _getHtml(Uri.parse('$baseUrl$path'));
+        _recordGenresFromDoc(doc);
+        if (_cachedGenres != null && _cachedGenres!.isNotEmpty) {
+          return _cachedGenres!;
+        }
+      } on MangaSourceWebViewException {
+        return const [];
+      } catch (_) {}
+    }
+    return const [];
+  }
 
   Map<String, String> get _headers => {
     'Referer': '$baseUrl/',
@@ -155,6 +196,43 @@ class MangaThemesiaSource implements MangaSource {
     required String order,
   }) async {
     final cleanQuery = query.trim();
+    final matchedGenreSlug = _genreSlugs[cleanQuery.toLowerCase()];
+
+    Future<SourceMangaPage?> tryGenreSlug(String slug) async {
+      final genreCandidates = [
+        Uri.parse(
+          page <= 1 ? '$baseUrl/genres/$slug/' : '$baseUrl/genres/$slug/page/$page/',
+        ),
+        Uri.parse('$baseUrl/manga/').replace(
+          queryParameters: {'genre[]': slug, 'page': '$page', 'order': 'popular'},
+        ),
+        Uri.parse('$baseUrl/daftar-komik/').replace(
+          queryParameters: {'genre': slug, 'page': '$page'},
+        ),
+      ];
+      for (final gUrl in genreCandidates) {
+        try {
+          final gDoc = await _getHtml(gUrl);
+          _recordGenresFromDoc(gDoc);
+          final gMangas = _extractCards(gDoc);
+          if (gMangas.isNotEmpty) {
+            final hasNext =
+                gDoc.querySelector('div.pagination .next, div.hpage .r, a.next') !=
+                null;
+            return SourceMangaPage(mangas: gMangas, hasNextPage: hasNext);
+          }
+        } catch (_) {}
+      }
+      return null;
+    }
+
+    // Jika query persis nama genre resmi situs ini, buka arsip genrenya dulu
+    // supaya tidak hanya mencocokkan komik yang kebetulan berjudul nama genre tsb.
+    if (matchedGenreSlug != null && matchedGenreSlug.isNotEmpty) {
+      final genrePage = await tryGenreSlug(matchedGenreSlug);
+      if (genrePage != null) return genrePage;
+    }
+
     Uri url = Uri.parse('$baseUrl/manga/').replace(
       queryParameters: {'title': cleanQuery, 'page': '$page', 'order': order},
     );
@@ -168,6 +246,7 @@ class MangaThemesiaSource implements MangaSource {
       );
       document = await _getHtml(url);
     }
+    _recordGenresFromDoc(document);
     var mangas = _extractCards(document);
 
     // Jika /manga/ menghasilkan kosong, coba cek katalog Komikcast di /daftar-komik/
@@ -177,6 +256,7 @@ class MangaThemesiaSource implements MangaSource {
           queryParameters: {'title': cleanQuery, 'page': '$page', 'sortby': order},
         );
         final altDoc = await _getHtml(altUrl);
+        _recordGenresFromDoc(altDoc);
         final altMangas = _extractCards(altDoc);
         if (altMangas.isNotEmpty) {
           mangas = altMangas;
@@ -187,33 +267,10 @@ class MangaThemesiaSource implements MangaSource {
 
     // Jika pencarian masih kosong & user mencari genre (1-3 kata), coba URL genre MangaThemesia
     if (mangas.isEmpty && cleanQuery.isNotEmpty) {
-      final slug = cleanQuery
-          .toLowerCase()
-          .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
-          .replaceAll(RegExp(r'^-+|-+$'), '');
+      final slug = matchedGenreSlug ?? genreSlug(cleanQuery);
       if (slug.isNotEmpty) {
-        final genreCandidates = [
-          Uri.parse(
-            page <= 1 ? '$baseUrl/genres/$slug/' : '$baseUrl/genres/$slug/page/$page/',
-          ),
-          Uri.parse('$baseUrl/manga/').replace(
-            queryParameters: {'genre[]': slug, 'page': '$page', 'order': 'popular'},
-          ),
-          Uri.parse('$baseUrl/daftar-komik/').replace(
-            queryParameters: {'genre': slug, 'page': '$page'},
-          ),
-        ];
-        for (final gUrl in genreCandidates) {
-          try {
-            final gDoc = await _getHtml(gUrl);
-            final gMangas = _extractCards(gDoc);
-            if (gMangas.isNotEmpty) {
-              mangas = gMangas;
-              document = gDoc;
-              break;
-            }
-          } catch (_) {}
-        }
+        final genrePage = await tryGenreSlug(slug);
+        if (genrePage != null) return genrePage;
       }
     }
 

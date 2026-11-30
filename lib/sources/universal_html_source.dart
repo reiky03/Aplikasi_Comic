@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import '../data/extension_runtime.dart';
 import '../data/kizen_http_client.dart';
 import '../data/source_session_store.dart';
+import 'genre_extractor.dart';
 import 'manga_source.dart';
 import 'sveltekit_comic_source.dart';
 
@@ -16,7 +17,7 @@ import 'sveltekit_comic_source.dart';
 /// yang dipakai theme manga/WordPress/Tachiyomi-like. Situs yang butuh
 /// JavaScript browser, Cloudflare challenge, login, atau API khusus tetap
 /// perlu WebView/native parser.
-class UniversalHtmlSource implements MangaSource {
+class UniversalHtmlSource implements MangaSource, GenreCatalogSource {
   UniversalHtmlSource({
     required this.name,
     required this.baseUrl,
@@ -60,6 +61,72 @@ class UniversalHtmlSource implements MangaSource {
 
   final Map<String, ({Document doc, DateTime fetchedAt})> _htmlCache = {};
   _SiteDiscovery? _siteDiscovery;
+  List<String>? _cachedGenres;
+  final Map<String, ExtractedGenre> _discoveredGenres = {};
+
+  void _recordCatalogGenres(
+    List<ExtractedGenre> extracted, {
+    bool allowReplace = false,
+  }) {
+    if (extracted.isEmpty && !allowReplace) return;
+    for (final entry in extracted) {
+      final key = entry.name.toLowerCase();
+      _discoveredGenres.putIfAbsent(key, () => entry);
+    }
+    if (_discoveredGenres.isNotEmpty) {
+      _cachedGenres = sortAndDedupeGenreNames(
+        _discoveredGenres.values.map((g) => g.name),
+      );
+    }
+  }
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async {
+    final existing = _cachedGenres;
+    if (existing != null && existing.length >= 2) return existing;
+
+    final baseUri = Uri.tryParse(baseUrl);
+    for (final entry in _htmlCache.values) {
+      final found = extractGenresFromDocument(entry.doc, baseUri: baseUri);
+      _recordCatalogGenres(found);
+      if ((_cachedGenres?.length ?? 0) >= 2) return _cachedGenres!;
+    }
+
+    var webViewBlocks = 0;
+    for (final path in const ['/', '/genres/', '/genre/', '/manga/', '/daftar-komik/']) {
+      try {
+        final doc = await _getHtml(Uri.parse(baseUrl).resolve(path));
+        _extractSiteDiscovery(doc);
+        if ((_cachedGenres?.length ?? 0) >= 2) return _cachedGenres!;
+      } on MangaSourceWebViewException {
+        webViewBlocks++;
+        if (webViewBlocks >= 2) return _cachedGenres ?? const [];
+      } catch (_) {}
+    }
+
+    if (webViewBlocks < 2) {
+      for (final apiPath in const [
+        '/wp-json/wp/v2/wp-manga-genre',
+        '/wp-json/wp/v2/genres',
+        '/wp-json/wp/v2/genre',
+      ]) {
+        try {
+          final res = await _getJson(
+            Uri.parse(baseUrl).resolve(apiPath).replace(
+              queryParameters: {'per_page': '100'},
+            ),
+          );
+          if (res.statusCode == 200) {
+            final extracted = extractGenresFromJson(jsonDecode(res.body));
+            _recordCatalogGenres(extracted);
+            if ((_cachedGenres?.length ?? 0) >= 2) return _cachedGenres!;
+          }
+        } catch (_) {}
+      }
+    }
+
+    return _cachedGenres ?? const [];
+  }
 
   Map<String, String> get _headers {
     final sessionHeaders = SourceSessionStore.headersFor(baseUrl);
@@ -83,10 +150,21 @@ class UniversalHtmlSource implements MangaSource {
 
   Document _cacheAndParse(String cacheKey, String htmlBody, Uri requestUrl) {
     final doc = html_parser.parse(htmlBody);
-    final baseOrigin = Uri.tryParse(baseUrl)?.host.toLowerCase();
-    if (requestUrl.host.toLowerCase() == baseOrigin &&
-        (requestUrl.path.isEmpty || requestUrl.path == '/')) {
-      _extractSiteDiscovery(doc);
+    final baseUri = Uri.tryParse(baseUrl);
+    final baseOrigin = baseUri?.host.toLowerCase();
+    if (requestUrl.host.toLowerCase() == baseOrigin) {
+      final path = requestUrl.path.toLowerCase();
+      if (path.isEmpty || path == '/') {
+        _extractSiteDiscovery(doc);
+      } else if (path.startsWith('/manga') ||
+          path.startsWith('/daftar-komik') ||
+          path.startsWith('/genres') ||
+          path.startsWith('/genre') ||
+          path.startsWith('/browse') ||
+          path.startsWith('/catalog') ||
+          path.startsWith('/directory')) {
+        _recordCatalogGenres(extractGenresFromDocument(doc, baseUri: baseUri));
+      }
     }
     _htmlCache.remove(cacheKey);
     _htmlCache[cacheKey] = (doc: doc, fetchedAt: DateTime.now());
@@ -811,6 +889,17 @@ class UniversalHtmlSource implements MangaSource {
       }
     }
 
+    final extracted = extractGenresFromDocument(document, baseUri: base);
+    _recordCatalogGenres(extracted);
+    for (final g in extracted) {
+      if (g.url != null) {
+        genreLinks.putIfAbsent(g.name.toLowerCase(), () => g.url!);
+        if (g.slug != null && g.slug!.isNotEmpty) {
+          genreLinks.putIfAbsent(g.slug!.toLowerCase(), () => g.url!);
+        }
+      }
+    }
+
     _siteDiscovery = _SiteDiscovery(
       searchAction: searchAction,
       searchParam: searchParam,
@@ -881,11 +970,51 @@ class UniversalHtmlSource implements MangaSource {
     );
     final cleanQuery = query.trim();
     if (cleanQuery.isNotEmpty) {
-      final slug = _genreSlug(cleanQuery);
+      final exactKnownGenre = _discoveredGenres[cleanQuery.toLowerCase()];
+      final slug = exactKnownGenre?.slug?.isNotEmpty == true
+          ? exactKnownGenre!.slug!
+          : _genreSlug(cleanQuery);
       final looksLikeGenre =
           slug.isNotEmpty && cleanQuery.split(RegExp(r'\s+')).length <= 3;
+      final genreArchiveCandidates = <Uri>[
+        if (exactKnownGenre?.url != null)
+          page <= 1
+              ? exactKnownGenre!.url!
+              : exactKnownGenre!.url!.replace(
+                  queryParameters: {
+                    ...exactKnownGenre.url!.queryParameters,
+                    'page': '$page',
+                  },
+                ),
+        if (looksLikeGenre) ...[
+          base.resolve(
+            page <= 1 ? '/genres/$slug/' : '/genres/$slug/page/$page/',
+          ),
+          base.resolve(
+            page <= 1 ? '/genre/$slug/' : '/genre/$slug/page/$page/',
+          ),
+          base.resolve(
+            page <= 1
+                ? '/manga-genre/$slug/'
+                : '/manga-genre/$slug/page/$page/',
+          ),
+          base.resolve(
+            page <= 1 ? '/tag/$slug/' : '/tag/$slug/page/$page/',
+          ),
+          base
+              .resolve('/manga/')
+              .replace(queryParameters: {'genre[]': slug, 'page': '$page'}),
+          base
+              .resolve('/daftar-komik/')
+              .replace(queryParameters: {'genre': slug, 'page': '$page'}),
+          base
+              .resolve('/series/')
+              .replace(queryParameters: {'genre': slug, 'page': '$page'}),
+        ],
+      ];
       return [
         ...discovered,
+        if (exactKnownGenre != null) ...genreArchiveCandidates,
         base
             .resolve('/')
             .replace(queryParameters: {'s': cleanQuery, 'post_type': 'wp-manga'}),
@@ -929,33 +1058,7 @@ class UniversalHtmlSource implements MangaSource {
             .replace(
               queryParameters: {'f_search': cleanQuery, 'page': '${page - 1}'},
             ),
-        if (looksLikeGenre) ...[
-          base
-              .resolve(
-                page <= 1 ? '/genres/$slug/' : '/genres/$slug/page/$page/',
-              ),
-          base
-              .resolve(
-                page <= 1 ? '/genre/$slug/' : '/genre/$slug/page/$page/',
-              ),
-          base.resolve(
-            page <= 1
-                ? '/manga-genre/$slug/'
-                : '/manga-genre/$slug/page/$page/',
-          ),
-          base.resolve(
-            page <= 1 ? '/tag/$slug/' : '/tag/$slug/page/$page/',
-          ),
-          base
-              .resolve('/manga/')
-              .replace(queryParameters: {'genre[]': slug, 'page': '$page'}),
-          base
-              .resolve('/daftar-komik/')
-              .replace(queryParameters: {'genre': slug, 'page': '$page'}),
-          base
-              .resolve('/series/')
-              .replace(queryParameters: {'genre': slug, 'page': '$page'}),
-        ],
+        if (exactKnownGenre == null) ...genreArchiveCandidates,
       ];
     }
     return [

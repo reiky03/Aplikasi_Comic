@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -45,6 +46,90 @@ String computeSourceSearchQuery({
   return cleanText;
 }
 
+/// Gabungkan genre asli dari web sumber (atau fallback ke [fallbackGenres])
+/// dengan genre yang sedang dipilih / dibawa dari detail komik supaya chip
+/// aktif tidak pernah hilang dari daftar pilihan.
+@visibleForTesting
+List<String> computeDisplayGenreCatalog({
+  required List<String> websiteGenres,
+  required List<String> fallbackGenres,
+  String? selectedGenre,
+  String? initialGenre,
+}) {
+  final base = websiteGenres.isNotEmpty ? websiteGenres : fallbackGenres;
+  final byLower = <String, String>{};
+  for (final g in base) {
+    final clean = g.trim();
+    if (clean.isEmpty) continue;
+    byLower.putIfAbsent(clean.toLowerCase(), () => clean);
+  }
+  for (final extra in [selectedGenre, initialGenre]) {
+    final clean = extra?.trim() ?? '';
+    if (clean.isNotEmpty) {
+      byLower.putIfAbsent(clean.toLowerCase(), () => clean);
+    }
+  }
+  final list = byLower.values.toList()
+    ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  return List<String>.unmodifiable(list);
+}
+
+/// Pilih chip genre cepat yang ditampilkan di bar horizontal atas:
+/// jika situs sudah mengembalikan daftar genrenya, prioritaskan hanya genre
+/// yang benar-benar ada di situs tersebut (genre populer yang tersedia di
+/// situs ditaruh di depan agar gampang dijangkau, lalu sisanya).
+@visibleForTesting
+List<String> computeQuickGenres({
+  required List<String> websiteGenres,
+  required List<String> fallbackQuickGenres,
+  String? selectedGenre,
+  int maxCount = 18,
+}) {
+  final sel = selectedGenre?.trim() ?? '';
+  if (websiteGenres.isEmpty) {
+    if (sel.isEmpty ||
+        fallbackQuickGenres.any((g) => g.toLowerCase() == sel.toLowerCase())) {
+      return fallbackQuickGenres;
+    }
+    return List<String>.unmodifiable([sel, ...fallbackQuickGenres]);
+  }
+
+  final websiteByLower = <String, String>{
+    for (final g in websiteGenres)
+      if (g.trim().isNotEmpty) g.trim().toLowerCase(): g.trim(),
+  };
+  final result = <String>[];
+  final added = <String>{};
+
+  void addIfPresent(String candidate) {
+    final clean = candidate.trim();
+    if (clean.isEmpty) return;
+    if (added.add(clean.toLowerCase())) {
+      result.add(clean);
+    }
+  }
+
+  if (sel.isNotEmpty) {
+    addIfPresent(websiteByLower[sel.toLowerCase()] ?? sel);
+  }
+  for (final pop in fallbackQuickGenres) {
+    final match = websiteByLower[pop.toLowerCase()];
+    if (match != null) addIfPresent(match);
+    if (result.length >= maxCount) break;
+  }
+  for (final g in websiteGenres) {
+    if (result.length >= maxCount) break;
+    addIfPresent(g);
+  }
+  return List<String>.unmodifiable(result);
+}
+
+typedef GenreCatalogSnapshot = ({
+  List<String> genres,
+  bool loading,
+  bool fromWebsite,
+});
+
 /// Source Detail — spek 10: grid discover (parsable) / error state + WebView.
 class SourceDetailScreen extends ConsumerStatefulWidget {
   const SourceDetailScreen({
@@ -54,6 +139,7 @@ class SourceDetailScreen extends ConsumerStatefulWidget {
     this.initialTab,
     this.initialSearch,
     this.initialGenre,
+    @visibleForTesting this.debugMatchedSource,
   });
 
   final String sourceId;
@@ -69,6 +155,9 @@ class SourceDetailScreen extends ConsumerStatefulWidget {
 
   /// Filter genre awal (mis. saat user men-tap genre tag di detail komik).
   final String? initialGenre;
+
+  /// Suntikan parser sumber khusus untuk widget test (diabaikan di produksi).
+  final MangaSource? debugMatchedSource;
 
   @override
   ConsumerState<SourceDetailScreen> createState() => _SourceDetailScreenState();
@@ -151,40 +240,22 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
   List<String> _cachedQuickList = _baseQuickGenres;
 
   List<String> get _quickGenres {
-    final selected = _selectedGenre?.trim();
-    if (_cachedQuickKey == selected) return _cachedQuickList;
-    _cachedQuickKey = selected;
-    if (selected == null ||
-        selected.isEmpty ||
-        _baseQuickGenres.any((g) => g.toLowerCase() == selected.toLowerCase())) {
-      _cachedQuickList = _baseQuickGenres;
-    } else {
-      _cachedQuickList = List<String>.unmodifiable([selected, ..._baseQuickGenres]);
-    }
+    final snap = _genreCatalogState.value;
+    final selected = _selectedGenre?.trim() ?? '';
+    final key = '$selected|${snap.fromWebsite}|${snap.genres.length}';
+    if (_cachedQuickKey == key) return _cachedQuickList;
+    _cachedQuickKey = key;
+    _cachedQuickList = computeQuickGenres(
+      websiteGenres: snap.fromWebsite ? snap.genres : const [],
+      fallbackQuickGenres: _baseQuickGenres,
+      selectedGenre: selected,
+    );
     return _cachedQuickList;
   }
 
-  String? _cachedAllKey;
-  List<String> _cachedAllList = _sortedStandardGenres;
-
-  List<String> get _allGenres {
-    final sel = _selectedGenre?.trim() ?? '';
-    final init = widget.initialGenre?.trim() ?? '';
-    final key = '$sel|$init';
-    if (_cachedAllKey == key) return _cachedAllList;
-    _cachedAllKey = key;
-    if (sel.isEmpty && init.isEmpty) {
-      _cachedAllList = _sortedStandardGenres;
-      return _cachedAllList;
-    }
-    final set = <String>{...kStandardGenres};
-    if (sel.isNotEmpty) set.add(sel);
-    if (init.isNotEmpty) set.add(init);
-    final sorted = set.toList()
-      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-    _cachedAllList = List<String>.unmodifiable(sorted);
-    return _cachedAllList;
-  }
+  final ValueNotifier<GenreCatalogSnapshot> _genreCatalogState =
+      ValueNotifier((genres: const [], loading: false, fromWebsite: false));
+  int _genreRequestId = 0;
 
   String get _effectiveQuery => computeSourceSearchQuery(
     text: _search,
@@ -218,12 +289,46 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
     _initMatchedSource();
     final source = _source;
     if (source != null) {
-      if (_matchedSource != null) _loadDiscover(source);
+      if (_matchedSource != null) {
+        _loadDiscover(source);
+        if (_tab == _DiscoverTab.search) {
+          _loadAvailableGenres();
+        }
+      }
       _checkDomainHealth(source);
     }
   }
 
+  Future<void> _loadAvailableGenres({bool force = false}) async {
+    final matched = _matchedSource;
+    if (matched == null) return;
+    final current = _genreCatalogState.value;
+    if (!force && (current.loading || current.fromWebsite)) return;
+    final requestId = ++_genreRequestId;
+    _genreCatalogState.value = (
+      genres: current.genres,
+      loading: true,
+      fromWebsite: current.fromWebsite,
+    );
+    final genres = await fetchSourceGenresSafely(matched);
+    if (!mounted || requestId != _genreRequestId) return;
+    _genreCatalogState.value = (
+      genres: genres,
+      loading: false,
+      fromWebsite: genres.isNotEmpty,
+    );
+    if (mounted) {
+      setState(() {
+        _cachedQuickKey = null;
+      });
+    }
+  }
+
   void _initMatchedSource() {
+    if (widget.debugMatchedSource != null) {
+      _matchedSource = widget.debugMatchedSource;
+      return;
+    }
     final source = _source;
     if (source == null) return;
     _matchedSource =
@@ -285,9 +390,16 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
               '🌐 Domain ${source.name} dialihkan ke ${newUri.host}. Alamat sumber otomatis disesuaikan.',
             );
             _initMatchedSource();
+            _genreCatalogState.value = (
+              genres: const [],
+              loading: false,
+              fromWebsite: false,
+            );
+            _cachedQuickKey = null;
             final updatedSource = _source;
             if (updatedSource != null) {
               _loadDiscover(updatedSource);
+              _loadAvailableGenres(force: true);
             }
           }
         }
@@ -330,6 +442,7 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
     _searchController.dispose();
     _searchDebounce?.cancel();
     _gridScrollController.dispose();
+    _genreCatalogState.dispose();
     super.dispose();
   }
 
@@ -445,6 +558,9 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
         _hasNextPage = result.hasNextPage;
         _discoverLoading = false;
       });
+      if (!_genreCatalogState.value.fromWebsite && !_genreCatalogState.value.loading) {
+        _loadAvailableGenres();
+      }
     } catch (e) {
       if (!mounted || requestId != _discoverRequestId) return;
       setState(() {
@@ -454,6 +570,9 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
             ? e.url
             : source.url;
       });
+      if (!_genreCatalogState.value.fromWebsite && !_genreCatalogState.value.loading) {
+        _loadAvailableGenres();
+      }
     }
   }
 
@@ -1739,12 +1858,21 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
   }
 
   void _openFilterSheet(ComicSource source) {
+    if (!_genreCatalogState.value.fromWebsite &&
+        !_genreCatalogState.value.loading) {
+      _loadAvailableGenres();
+    }
     showAppSheet<void>(
       context,
       builder: (sheetContext) => _GenreFilterSheet(
         sourceName: source.name,
-        allGenres: _allGenres,
-        initialGenre: _selectedGenre,
+        fallbackGenres: _sortedStandardGenres,
+        initialGenre: widget.initialGenre,
+        selectedGenre: _selectedGenre,
+        genreCatalogState: _genreCatalogState,
+        onRefreshGenres: _matchedSource != null
+            ? () => _loadAvailableGenres(force: true)
+            : null,
         onApply: (selected) {
           Navigator.of(sheetContext).pop();
           _selectGenre(selected);
@@ -2160,14 +2288,20 @@ class _DiscoverCard extends StatelessWidget {
 class _GenreFilterSheet extends StatefulWidget {
   const _GenreFilterSheet({
     required this.sourceName,
-    required this.allGenres,
+    required this.fallbackGenres,
     required this.initialGenre,
+    required this.selectedGenre,
+    required this.genreCatalogState,
     required this.onApply,
+    this.onRefreshGenres,
   });
 
   final String sourceName;
-  final List<String> allGenres;
+  final List<String> fallbackGenres;
   final String? initialGenre;
+  final String? selectedGenre;
+  final ValueListenable<GenreCatalogSnapshot> genreCatalogState;
+  final VoidCallback? onRefreshGenres;
   final ValueChanged<String?> onApply;
 
   @override
@@ -2182,7 +2316,7 @@ class _GenreFilterSheetState extends State<_GenreFilterSheet> {
   @override
   void initState() {
     super.initState();
-    _tempGenre = widget.initialGenre;
+    _tempGenre = widget.selectedGenre;
   }
 
   @override
@@ -2193,13 +2327,6 @@ class _GenreFilterSheetState extends State<_GenreFilterSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final q = _searchQuery.trim().toLowerCase();
-    final filteredGenres = q.isEmpty
-        ? widget.allGenres
-        : widget.allGenres
-              .where((g) => g.toLowerCase().contains(q))
-              .toList();
-
     return Container(
       constraints: BoxConstraints(
         maxHeight: MediaQuery.sizeOf(context).height * 0.75,
@@ -2309,82 +2436,204 @@ class _GenreFilterSheetState extends State<_GenreFilterSheet> {
             ),
           ),
           const SizedBox(height: 14),
-          Text(
-            'PILIH GENRE',
-            style: AppTypography.jakarta(
-              size: 10.5,
-              weight: FontWeight.w700,
-              color: AppColors.textMuted,
-              letterSpacing: 0.6,
-            ),
-          ),
-          const SizedBox(height: 10),
           Flexible(
-            child: SingleChildScrollView(
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  ChoiceChip(
-                    label: Text(
-                      'Semua Genre',
-                      style: AppTypography.jakarta(
-                        size: 11.5,
-                        weight: _tempGenre == null
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                        color: _tempGenre == null
-                            ? Colors.white
-                            : AppColors.textSecondary,
-                      ),
+            child: ValueListenableBuilder<GenreCatalogSnapshot>(
+              valueListenable: widget.genreCatalogState,
+              builder: (context, snap, _) {
+                final effectiveGenres = computeDisplayGenreCatalog(
+                  websiteGenres: snap.fromWebsite ? snap.genres : const [],
+                  fallbackGenres: widget.fallbackGenres,
+                  selectedGenre: widget.selectedGenre,
+                  initialGenre: widget.initialGenre,
+                );
+                final q = _searchQuery.trim().toLowerCase();
+                final filteredGenres = q.isEmpty
+                    ? effectiveGenres
+                    : effectiveGenres
+                          .where((g) => g.toLowerCase().contains(q))
+                          .toList();
+
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          'PILIH GENRE',
+                          style: AppTypography.jakarta(
+                            size: 10.5,
+                            weight: FontWeight.w700,
+                            color: AppColors.textMuted,
+                            letterSpacing: 0.6,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (snap.loading) ...[
+                          const SizedBox(
+                            width: 11,
+                            height: 11,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.8,
+                              color: AppColors.accentText,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'Mengambil dari situs…',
+                              style: AppTypography.jakarta(
+                                size: 10.5,
+                                weight: FontWeight.w500,
+                                color: AppColors.textMuted,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ] else if (snap.fromWebsite)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.accent.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: AppColors.accent.withValues(alpha: 0.45),
+                              ),
+                            ),
+                            child: Text(
+                              'Sesuai web (${snap.genres.length})',
+                              style: AppTypography.jakarta(
+                                size: 10,
+                                weight: FontWeight.w700,
+                                color: AppColors.accentText,
+                              ),
+                            ),
+                          )
+                        else ...[
+                          Flexible(
+                            child: Text(
+                              'Standar (${filteredGenres.length})',
+                              style: AppTypography.jakarta(
+                                size: 10.5,
+                                weight: FontWeight.w500,
+                                color: AppColors.textFaint,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (widget.onRefreshGenres != null) ...[
+                            const Spacer(),
+                            GestureDetector(
+                              onTap: widget.onRefreshGenres,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 2,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      LucideIcons.refreshCw,
+                                      size: 11,
+                                      color: AppColors.accentText,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      'Ambil dari web',
+                                      style: AppTypography.jakarta(
+                                        size: 10.5,
+                                        weight: FontWeight.w600,
+                                        color: AppColors.accentText,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ],
                     ),
-                    selected: _tempGenre == null,
-                    selectedColor: AppColors.accent,
-                    backgroundColor: AppColors.surface,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(9),
-                      side: BorderSide(
-                        color: _tempGenre == null
-                            ? AppColors.accent
-                            : AppColors.border,
-                      ),
-                    ),
-                    onSelected: (_) => setState(() => _tempGenre = null),
-                  ),
-                  for (final genre in filteredGenres)
-                    ChoiceChip(
-                      label: Text(
-                        genre,
-                        style: AppTypography.jakarta(
-                          size: 11.5,
-                          weight: _tempGenre?.toLowerCase() ==
-                                  genre.toLowerCase()
-                              ? FontWeight.w700
-                              : FontWeight.w500,
-                          color: _tempGenre?.toLowerCase() ==
-                                  genre.toLowerCase()
-                              ? Colors.white
-                              : AppColors.textSecondary,
+                    const SizedBox(height: 10),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            ChoiceChip(
+                              label: Text(
+                                'Semua Genre',
+                                style: AppTypography.jakarta(
+                                  size: 11.5,
+                                  weight: _tempGenre == null
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: _tempGenre == null
+                                      ? Colors.white
+                                      : AppColors.textSecondary,
+                                ),
+                              ),
+                              selected: _tempGenre == null,
+                              selectedColor: AppColors.accent,
+                              backgroundColor: AppColors.surface,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(9),
+                                side: BorderSide(
+                                  color: _tempGenre == null
+                                      ? AppColors.accent
+                                      : AppColors.border,
+                                ),
+                              ),
+                              onSelected: (_) =>
+                                  setState(() => _tempGenre = null),
+                            ),
+                            for (final genre in filteredGenres)
+                              ChoiceChip(
+                                label: Text(
+                                  genre,
+                                  style: AppTypography.jakarta(
+                                    size: 11.5,
+                                    weight: _tempGenre?.toLowerCase() ==
+                                            genre.toLowerCase()
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: _tempGenre?.toLowerCase() ==
+                                            genre.toLowerCase()
+                                        ? Colors.white
+                                        : AppColors.textSecondary,
+                                  ),
+                                ),
+                                selected: _tempGenre?.toLowerCase() ==
+                                    genre.toLowerCase(),
+                                selectedColor: AppColors.accent,
+                                backgroundColor: AppColors.surface,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(9),
+                                  side: BorderSide(
+                                    color: _tempGenre?.toLowerCase() ==
+                                            genre.toLowerCase()
+                                        ? AppColors.accent
+                                        : AppColors.border,
+                                  ),
+                                ),
+                                onSelected: (selected) {
+                                  setState(
+                                    () => _tempGenre = selected ? genre : null,
+                                  );
+                                },
+                              ),
+                          ],
                         ),
                       ),
-                      selected: _tempGenre?.toLowerCase() == genre.toLowerCase(),
-                      selectedColor: AppColors.accent,
-                      backgroundColor: AppColors.surface,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(9),
-                        side: BorderSide(
-                          color: _tempGenre?.toLowerCase() ==
-                                  genre.toLowerCase()
-                              ? AppColors.accent
-                              : AppColors.border,
-                        ),
-                      ),
-                      onSelected: (selected) {
-                        setState(() => _tempGenre = selected ? genre : null);
-                      },
                     ),
-                ],
-              ),
+                  ],
+                );
+              },
             ),
           ),
           const SizedBox(height: 16),

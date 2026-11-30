@@ -10,13 +10,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/reiky03/Aplikasi_Comic/releases/download/v2.0.0/kizen-v2.0.0.apk">
-    <img src="https://img.shields.io/badge/Download-APK%20Android%20(v2.0.0)-38bdf8?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+  <a href="https://github.com/reiky03/Aplikasi_Comic/releases/download/v2.0.1/kizen-v2.0.1.apk">
+    <img src="https://img.shields.io/badge/Download-APK%20Android%20(v2.0.1)-38bdf8?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
   </a>
   <a href="https://github.com/reiky03/Aplikasi_Comic/releases/latest">
-    <img src="https://img.shields.io/github/v/release/reiky03/Aplikasi_Comic?color=10b981&label=Rilis%20Terbaru%20(v2.0.0)&style=for-the-badge" alt="Rilis Terbaru" />
+    <img src="https://img.shields.io/github/v/release/reiky03/Aplikasi_Comic?color=10b981&label=Rilis%20Terbaru%20(v2.0.1)&style=for-the-badge" alt="Rilis Terbaru" />
   </a>
-  <img src="https://img.shields.io/badge/Versi-v2.0.0-6366f1?style=for-the-badge" alt="Versi Saat Ini" />
+  <img src="https://img.shields.io/badge/Versi-v2.0.1-6366f1?style=for-the-badge" alt="Versi Saat Ini" />
 </p>
 
 ---
@@ -25,13 +25,13 @@
 
 Jujur aja, aplikasi ini awalnya dibuat karena capek tiap mau baca komik di browser selalu kena iklan pop-up yang gak abis-abis, situs yang suka ganti domain tiba-tiba, atau aplikasi baca yang terlalu berat dan penuh bloatware.
 
-Kizen hadir buat bikin pengalaman maraton komik jadi tenang dan sat-set. Mulai versi **v2.0.0**, Kizen dilengkapi pencarian & filter genre instan ala Mihon serta mesin parsing multi-website yang jauh lebih fleksibel — tinggal cari komik, simpan ke library, dan baca dengan nyaman di mata.
+Kizen hadir buat bikin pengalaman maraton komik jadi tenang dan sat-set. Mulai seri **v2.0** (termasuk **v2.0.1**), Kizen dilengkapi pencarian & filter genre instan ala Mihon yang otomatis membaca daftar genre asli dari website sumbernya serta mesin parsing multi-website yang jauh lebih fleksibel — tinggal cari komik, simpan ke library, dan baca dengan nyaman di mata.
 
 ---
 
 ## ✨ Fitur-Fitur Seru
 
-- 🏷️ **Filter & Navigasi Genre Ala Mihon**: Ketuk chip genre langsung di halaman detail komik untuk mencari komik sejenis di sumbernya, lengkap dengan *Quick Genre Bar*, kombinasi cari judul + genre, dan *Filter Sheet* katalog genre.
+- 🏷️ **Filter & Navigasi Genre Dinamis Ala Mihon**: Daftar genre di bar filter dan *Filter Sheet* otomatis ditarik langsung sesuai genre yang disediakan website komik masing-masing (plus fallback standar bila web diblokir), ketuk chip genre langsung di detail komik untuk mencari sejenis di sumbernya, lengkap dengan kombinasi cari judul + genre.
 - 🧠 **Smart Multi-Website Parser Fleksibel**: Mendukung berbagai tema & framework web komik (WordPress MangaThemesia/Madara/NatsuID, SvelteKit, Next.js App Router, Nuxt, Blogspot/Blogger, hingga situs custom CSS/Tailwind lewat *Homepage Self-Discovery* & *Heuristic Reader Density*).
 - 📜 **Reader Ultra-Mulus & Hemat Memori (Webtoon & Halaman)**: Scroll vertikal super lancar buat manhwa dengan precache pintar dan kontrol aspect ratio, atau mode lembar per-halaman buat manga, lengkap dengan bookmark panel favorit.
 - 🛡️ **Kizen VPN Bawaan (DoH & SNI)**: Gak perlu download VPN luar, cukup 1-tap di layar bacaan buat langsung buka web komik yang keblokir, dan otomatis berhenti saat app ditutup agar hemat baterai.
@@ -60,8 +60,8 @@ Ada dua cara gampang buat nambahin komik di Kizen:
 
 ## 📲 Cara Download & Pasang (Android)
 
-1. Klik tombol **[Download APK](https://github.com/reiky03/Aplikasi_Comic/releases/download/v2.0.0/kizen-v2.0.0.apk)** di atas (Versi 2.0.0).
-2. Buka file `kizen-v2.0.0.apk` yang sudah didownload di HP kamu.
+1. Klik tombol **[Download APK](https://github.com/reiky03/Aplikasi_Comic/releases/download/v2.0.1/kizen-v2.0.1.apk)** di atas (Versi 2.0.1).
+2. Buka file `kizen-v2.0.1.apk` yang sudah didownload di HP kamu.
 3. Kalau ada peringatan *"Izinkan instalasi dari sumber tidak dikenal"*, centang izinkan/lanjutkan.
 4. Buka **Kizen** dan langsung nikmati maraton komik favoritmu tanpa gangguan!
 

@@ -6,13 +6,14 @@ import 'package:http/http.dart' as http;
 
 import '../data/kizen_http_client.dart';
 import '../data/source_session_store.dart';
+import 'genre_extractor.dart';
 import 'manga_source.dart';
 
 /// Parser native untuk Asura Scans modern (Astro + API).
 ///
 /// Listing/search/chapter metadata tersedia lewat API publik Asura, sedangkan
 /// detail dan halaman chapter juga dibawa sebagai props SSR di HTML Astro.
-class AsuraSource implements MangaSource {
+class AsuraSource implements MangaSource, GenreCatalogSource {
   AsuraSource({http.Client? client}) : _client = client ?? createKizenHttpClient();
 
   @override
@@ -24,6 +25,58 @@ class AsuraSource implements MangaSource {
   static const _apiBase = 'https://api.asurascans.com';
 
   final http.Client _client;
+  List<String>? _cachedGenres;
+  final Map<String, String> _genreSlugs = {};
+
+  void _recordGenresFromBrowse(Document document, Map<String, dynamic> props) {
+    final names = <String>[...?_cachedGenres];
+    final fromProps = extractGenresFromJson(props['genres'] ?? props['allGenres']);
+    final fromHtml = extractGenresFromDocument(
+      document,
+      baseUri: Uri.tryParse(baseUrl),
+    );
+    for (final entry in [...fromProps, ...fromHtml]) {
+      final key = entry.name.toLowerCase();
+      if (entry.slug != null && entry.slug!.isNotEmpty) {
+        _genreSlugs[key] = entry.slug!;
+      }
+      if (!names.any((n) => n.toLowerCase() == key)) {
+        names.add(entry.name);
+      }
+    }
+    if (names.isNotEmpty) {
+      _cachedGenres = sortAndDedupeGenreNames(names);
+    }
+  }
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async {
+    final cached = _cachedGenres;
+    if (cached != null && cached.isNotEmpty) return cached;
+
+    try {
+      final json = await _getJson(Uri.parse('$_apiBase/api/genres'));
+      final extracted = extractGenresFromJson(json);
+      if (extracted.isNotEmpty) {
+        for (final g in extracted) {
+          if (g.slug != null && g.slug!.isNotEmpty) {
+            _genreSlugs[g.name.toLowerCase()] = g.slug!;
+          }
+        }
+        _cachedGenres = List<String>.unmodifiable(
+          extracted.map((g) => g.name),
+        );
+        return _cachedGenres!;
+      }
+    } catch (_) {}
+
+    try {
+      final document = await _getHtml(Uri.parse('$baseUrl/browse'));
+      final props = _propsWithKey(document, 'initialSeries');
+      _recordGenresFromBrowse(document, props);
+    } catch (_) {}
+    return _cachedGenres ?? const [];
+  }
 
   Map<String, String> get _headers => {
     'Referer': '$baseUrl/',
@@ -86,6 +139,7 @@ class AsuraSource implements MangaSource {
     ).replace(queryParameters: {'page': '$page', 'sort': sort});
     final document = await _getHtml(url);
     final props = _propsWithKey(document, 'initialSeries');
+    _recordGenresFromBrowse(document, props);
     final series = (props['initialSeries'] as List? ?? const [])
         .cast<Map<String, dynamic>>();
     final mangas = series.map(_mangaFromMap).toList();

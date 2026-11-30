@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 
 import '../data/kizen_http_client.dart';
 import '../data/source_session_store.dart';
+import 'genre_extractor.dart';
 import 'manga_source.dart';
 
 /// Parser generik untuk reader SvelteKit yang merender data komik ke HTML.
@@ -13,7 +14,7 @@ import 'manga_source.dart';
 /// Soul Scans memakai pola ini, tapi parsernya sengaja tidak dikunci ke nama
 /// domain: payload `data-sveltekit-fetched`, route `/comic/...`, dan field
 /// `image_url`/`poster_image_url` juga dipakai beberapa situs SvelteKit lain.
-class SvelteKitComicSource implements MangaSource {
+class SvelteKitComicSource implements MangaSource, GenreCatalogSource {
   SvelteKitComicSource({
     required this.name,
     required this.baseUrl,
@@ -27,6 +28,29 @@ class SvelteKitComicSource implements MangaSource {
   final String baseUrl;
 
   final http.Client _client;
+  List<String>? _cachedGenres;
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async {
+    final cached = _cachedGenres;
+    if (cached != null && cached.isNotEmpty) return cached;
+    for (final path in const ['/allcomic', '/comic', '/genres', '/']) {
+      try {
+        final doc = await _getHtml(path);
+        final extracted = extractGenresFromDocument(
+          doc,
+          baseUri: Uri.tryParse(baseUrl),
+        );
+        if (extracted.isNotEmpty) {
+          _cachedGenres = List<String>.unmodifiable(
+            extracted.map((g) => g.name),
+          );
+          return _cachedGenres!;
+        }
+      } catch (_) {}
+    }
+    return _cachedGenres ?? const [];
+  }
 
   Map<String, String> get _headers => {
     'Referer': '$baseUrl/',

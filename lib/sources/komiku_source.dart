@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 
 import '../data/kizen_http_client.dart';
 import '../data/source_session_store.dart';
+import 'genre_extractor.dart';
 import 'manga_source.dart';
 
 /// Parser native untuk Komiku (https://komiku.org) — diporting dari
@@ -13,10 +14,42 @@ import 'manga_source.dart';
 /// Catatan: selector jsoup di Kotlin memakai `:contains()`/`:has()` yang
 /// tidak didukung `package:html` di Dart — bagian itu ditulis ulang
 /// sebagai traversal manual, logikanya tetap sama.
-class KomikuSource implements MangaSource {
+class KomikuSource implements MangaSource, GenreCatalogSource {
   KomikuSource({http.Client? client}) : _client = client ?? createKizenHttpClient();
 
   final http.Client _client;
+  List<String>? _cachedGenres;
+  final Map<String, String> _genreSlugs = {};
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async {
+    final cached = _cachedGenres;
+    if (cached != null && cached.isNotEmpty) return cached;
+    for (final uri in [
+      Uri.parse('$baseUrl/daftar-komik/'),
+      Uri.parse('$baseUrl/'),
+    ]) {
+      try {
+        final doc = await _getHtml(uri);
+        final extracted = extractGenresFromDocument(
+          doc,
+          baseUri: Uri.tryParse(baseUrl),
+        );
+        if (extracted.isNotEmpty) {
+          for (final g in extracted) {
+            if (g.slug != null && g.slug!.isNotEmpty) {
+              _genreSlugs[g.name.toLowerCase()] = g.slug!;
+            }
+          }
+          _cachedGenres = List<String>.unmodifiable(
+            extracted.map((g) => g.name),
+          );
+          return _cachedGenres!;
+        }
+      } catch (_) {}
+    }
+    return _cachedGenres ?? const [];
+  }
 
   static const _apiUrl = 'https://api.komiku.org';
 
@@ -122,8 +155,42 @@ class KomikuSource implements MangaSource {
       _list(page: page, orderby: 'modified');
 
   @override
-  Future<SourceMangaPage> fetchSearch(String query, int page) =>
-      _list(page: page, query: query);
+  Future<SourceMangaPage> fetchSearch(String query, int page) async {
+    final cleanQuery = query.trim();
+    final matchedSlug = _genreSlugs[cleanQuery.toLowerCase()];
+    if (matchedSlug != null && matchedSlug.isNotEmpty) {
+      try {
+        final genreUrl = Uri.parse(_apiUrl).replace(
+          pathSegments: [
+            'genre',
+            matchedSlug,
+            if (page > 1) ...['page', '$page'],
+          ],
+        );
+        final document = await _getHtml(genreUrl);
+        final mangas = document.querySelectorAll('div.bge').map((el) {
+          final titleEl = el.querySelector('h3');
+          final linkEl = el.querySelector('a');
+          final imgEl = el.querySelector('img');
+          final href = linkEl?.attributes['href'] ?? '';
+          return SourceManga(
+            url: _absUrl(href),
+            title: titleEl?.text.trim() ?? '',
+            thumbnailUrl: imgEl == null
+                ? null
+                : _removeQuery(_absUrl(imgEl.attributes['src'] ?? '')),
+          );
+        }).where((m) => m.title.isNotEmpty).toList();
+        if (mangas.isNotEmpty) {
+          final hasNextPage =
+              document.querySelector('span[hx-get]') != null ||
+              mangas.length >= 10;
+          return SourceMangaPage(mangas: mangas, hasNextPage: hasNextPage);
+        }
+      } catch (_) {}
+    }
+    return _list(page: page, query: cleanQuery);
+  }
 
   /// Cari `<td>` yang teksnya mengandung salah satu [labels], lalu
   /// kembalikan teks `<td>` berikutnya (setara `td:contains(x)+td` jsoup).

@@ -8,6 +8,7 @@ import 'package:aplikasi_komik/data/models.dart';
 import 'package:aplikasi_komik/data/sources_state.dart';
 import 'package:aplikasi_komik/features/browse/source_detail_screen.dart';
 import 'package:aplikasi_komik/features/detail/comic_detail_screen.dart';
+import 'package:aplikasi_komik/sources/manga_source.dart';
 
 void main() {
   Comic comic(String id, String title) =>
@@ -179,5 +180,113 @@ void main() {
         await tester.pump(const Duration(milliseconds: 3000));
       },
     );
+
+    testWidgets(
+      'SourceDetailScreen menampilkan daftar genre dinamis sesuai web sumber',
+      (tester) async {
+        const fallback = ComicSource(
+          id: 'web-src',
+          name: 'Web Komik Asli',
+          url: 'https://webkomik.invalid',
+          lang: 'ID',
+          hue: 160,
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              home: SourceDetailScreen(
+                sourceId: 'web-src',
+                fallbackSource: fallback,
+                debugMatchedSource: _FakeWebsiteGenreSource(),
+              ),
+            ),
+          ),
+        );
+        // Tunggu fetchPopular + fetchAvailableGenres selesai
+        await tester.pumpAndSettle();
+
+        // Quick bar menampilkan genre unik dari web tersebut, bukan cuma list standar
+        expect(find.text('Cultivation'), findsOneWidget);
+        expect(find.text('Murim'), findsOneWidget);
+        expect(find.text('Regression'), findsOneWidget);
+        expect(find.text('Villainess'), findsNothing);
+
+        // Buka Filter Bottom Sheet -> menampilkan badge "Sesuai web (3)"
+        await tester.tap(find.byIcon(LucideIcons.slidersHorizontal));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Sesuai web (3)'), findsOneWidget);
+        expect(find.text('Cultivation'), findsWidgets);
+        expect(find.text('Murim'), findsWidgets);
+        expect(find.text('Regression'), findsWidgets);
+        expect(find.text('Villainess'), findsNothing);
+      },
+    );
   });
+
+  group('computeDisplayGenreCatalog & computeQuickGenres', () {
+    test('memprioritaskan genre website jika ada dan fallback ke standar jika kosong', () {
+      expect(
+        computeDisplayGenreCatalog(
+          websiteGenres: const ['Murim', 'Cultivation', 'Action'],
+          fallbackGenres: const ['Isekai', 'Villainess'],
+          selectedGenre: 'Action',
+        ),
+        ['Action', 'Cultivation', 'Murim'],
+      );
+      expect(
+        computeDisplayGenreCatalog(
+          websiteGenres: const [],
+          fallbackGenres: const ['Isekai', 'Romance'],
+          selectedGenre: 'CustomTag',
+        ),
+        ['CustomTag', 'Isekai', 'Romance'],
+      );
+      expect(
+        computeQuickGenres(
+          websiteGenres: const ['Cultivation', 'Action', 'Murim'],
+          fallbackQuickGenres: const ['Action', 'Romance', 'Fantasy'],
+          selectedGenre: 'Murim',
+        ),
+        ['Murim', 'Action', 'Cultivation'],
+      );
+    });
+  });
+}
+
+class _FakeWebsiteGenreSource implements MangaSource, GenreCatalogSource {
+  @override
+  String get baseUrl => 'https://webkomik.invalid';
+
+  @override
+  String get name => 'Web Komik Asli';
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async =>
+      const ['Cultivation', 'Murim', 'Regression'];
+
+  @override
+  Future<SourceMangaPage> fetchPopular(int page) async => const SourceMangaPage(
+    mangas: [SourceManga(url: '/manga/demo', title: 'Demo Komik')],
+    hasNextPage: false,
+  );
+
+  @override
+  Future<SourceMangaPage> fetchLatest(int page) async =>
+      const SourceMangaPage(mangas: [], hasNextPage: false);
+
+  @override
+  Future<SourceMangaPage> fetchSearch(String query, int page) async =>
+      const SourceMangaPage(mangas: [], hasNextPage: false);
+
+  @override
+  Future<SourceMangaDetails> fetchMangaDetails(String mangaUrl) async =>
+      const SourceMangaDetails();
+
+  @override
+  Future<List<SourceChapter>> fetchChapterList(String mangaUrl) async => [];
+
+  @override
+  Future<List<SourcePage>> fetchPageList(String chapterUrl) async => [];
 }

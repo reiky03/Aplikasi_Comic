@@ -109,3 +109,22 @@ abstract interface class MangaSource {
   Future<List<SourceChapter>> fetchChapterList(String mangaUrl);
   Future<List<SourcePage>> fetchPageList(String chapterUrl);
 }
+
+/// Kontrak opsional bagi parser yang dapat mengambil daftar genre asli
+/// langsung dari situs/API sumber (mirip daftar filter dinamis di Mihon).
+abstract interface class GenreCatalogSource {
+  Future<List<String>> fetchAvailableGenres();
+}
+
+/// Ambil daftar genre asli dari [source] secara aman tanpa melempar error agar
+/// UI selalu dapat melakukan fallback ke daftar standar jika gagal/tidak tersedia.
+Future<List<String>> fetchSourceGenresSafely(MangaSource? source) async {
+  if (source is GenreCatalogSource) {
+    try {
+      return await (source as GenreCatalogSource).fetchAvailableGenres();
+    } catch (_) {
+      return const [];
+    }
+  }
+  return const [];
+}

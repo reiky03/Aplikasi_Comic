@@ -4,13 +4,14 @@ import 'package:http/http.dart' as http;
 
 import '../data/kizen_http_client.dart';
 import '../data/source_session_store.dart';
+import 'genre_extractor.dart';
 import 'manga_source.dart';
 
 /// Parser native untuk Shinigami (https://s1.shinigami.mx) — API JSON
 /// murni (api.shinigami.io / api.shngm.io), diporting dari extension Kotlin open-source
 /// `keiyoushi/extensions-source` (src/id/shinigami) supaya jalan native
 /// di Flutter tanpa perlu menjalankan APK Tachiyomi.
-class ShinigamiSource implements MangaSource {
+class ShinigamiSource implements MangaSource, GenreCatalogSource {
   ShinigamiSource({
     String? baseUrl,
     http.Client? client,
@@ -19,6 +20,37 @@ class ShinigamiSource implements MangaSource {
 
   final String _baseUrl;
   final http.Client _client;
+  List<String>? _cachedGenres;
+  final Map<String, String> _genreSlugs = {};
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async {
+    final cached = _cachedGenres;
+    if (cached != null && cached.isNotEmpty) return cached;
+
+    for (final path in const [
+      '/v1/genre/list',
+      '/v1/taxonomy/genre',
+      '/v1/genre',
+    ]) {
+      try {
+        final json = await _getJson(path);
+        final extracted = extractGenresFromJson(json);
+        if (extracted.isNotEmpty) {
+          for (final g in extracted) {
+            if (g.slug != null && g.slug!.isNotEmpty) {
+              _genreSlugs[g.name.toLowerCase()] = g.slug!;
+            }
+          }
+          _cachedGenres = List<String>.unmodifiable(
+            extracted.map((g) => g.name),
+          );
+          return _cachedGenres!;
+        }
+      } catch (_) {}
+    }
+    return _cachedGenres ?? const [];
+  }
 
   static const _apiUrls = [
     'https://api.shinigami.io',

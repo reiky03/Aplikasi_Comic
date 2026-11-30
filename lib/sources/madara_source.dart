@@ -1,9 +1,12 @@
+import 'dart:convert';
+
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:http/http.dart' as http;
 
 import '../data/kizen_http_client.dart';
 import '../data/source_session_store.dart';
+import 'genre_extractor.dart';
 import 'manga_source.dart';
 
 /// Parser tambahan buat keluarga WordPress Madara/MangaBooth.
@@ -12,7 +15,7 @@ import 'manga_source.dart';
 /// lanjut dan chapter-nya baru muncul lewat `madara_load_more` atau endpoint
 /// AJAX `manga_get_chapters`. Parser universal tetap dicoba seperti sebelumnya;
 /// class ini menjadi strategi tambahan ketika endpoint khusus itu dibutuhkan.
-class MadaraSource implements MangaSource {
+class MadaraSource implements MangaSource, GenreCatalogSource {
   MadaraSource({required this.name, required this.baseUrl, http.Client? client})
     : _client = client ?? createKizenHttpClient();
 
@@ -24,6 +27,62 @@ class MadaraSource implements MangaSource {
 
   final http.Client _client;
   bool? _usesLoadMore;
+  List<String>? _cachedGenres;
+  final Map<String, String> _genreSlugs = {};
+
+  void _recordExtractedGenres(List<ExtractedGenre> extracted) {
+    if (extracted.isEmpty) return;
+    final names = <String>[...?_cachedGenres];
+    for (final entry in extracted) {
+      final key = entry.name.toLowerCase();
+      final slug = entry.slug;
+      if (slug != null && slug.isNotEmpty) {
+        _genreSlugs[key] = slug;
+      }
+      if (!names.any((n) => n.toLowerCase() == key)) {
+        names.add(entry.name);
+      }
+    }
+    _cachedGenres = sortAndDedupeGenreNames(names);
+  }
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async {
+    final cached = _cachedGenres;
+    if (cached != null && cached.isNotEmpty) return cached;
+
+    try {
+      final wpRes = await _get(
+        _resolve('/wp-json/wp/v2/wp-manga-genre').replace(
+          queryParameters: {'per_page': '100'},
+        ),
+      );
+      if (wpRes.statusCode == 200) {
+        final decoded = jsonDecode(wpRes.body);
+        _recordExtractedGenres(extractGenresFromJson(decoded));
+        if (_cachedGenres != null && _cachedGenres!.isNotEmpty) {
+          return _cachedGenres!;
+        }
+      }
+    } on MangaSourceWebViewException {
+      return const [];
+    } catch (_) {}
+
+    for (final path in ['/$_mangaPath/', '/']) {
+      try {
+        final doc = _document(await _get(_resolve(path)));
+        _recordExtractedGenres(
+          extractGenresFromDocument(doc, baseUri: Uri.tryParse(baseUrl)),
+        );
+        if (_cachedGenres != null && _cachedGenres!.isNotEmpty) {
+          return _cachedGenres!;
+        }
+      } on MangaSourceWebViewException {
+        return const [];
+      } catch (_) {}
+    }
+    return const [];
+  }
 
   Map<String, String> get _headers => {
     'Referer': '$baseUrl/',
@@ -92,20 +151,60 @@ class MadaraSource implements MangaSource {
   Future<SourceMangaPage> fetchSearch(String query, int page) =>
       _catalog(page: page, order: _MadaraOrder.latest, query: query.trim());
 
+  Future<SourceMangaPage?> _tryGenreSlug(String slug, int page) async {
+    final pagePath = page <= 1 ? '' : 'page/$page/';
+    for (final uri in [
+      _resolve('/$_mangaPath-genre/$slug/$pagePath'),
+      _resolve('/genre/$slug/$pagePath'),
+      _resolve('/$_mangaPath/').replace(
+        queryParameters: {
+          'genre[]': slug,
+          if (page > 1) 'paged': '$page',
+          'm_orderby': 'views',
+        },
+      ),
+    ]) {
+      try {
+        final gDoc = _document(await _get(uri));
+        _recordExtractedGenres(
+          extractGenresFromDocument(gDoc, baseUri: Uri.tryParse(baseUrl)),
+        );
+        final gMangas = _parseCards(gDoc);
+        if (gMangas.isNotEmpty) {
+          return SourceMangaPage(
+            mangas: gMangas,
+            hasNextPage: _hasNextPage(gDoc),
+          );
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
   Future<SourceMangaPage> _catalog({
     required int page,
     required _MadaraOrder order,
     String query = '',
   }) async {
+    final cleanQuery = query.trim();
+    final matchedGenreSlug = _genreSlugs[cleanQuery.toLowerCase()];
+    if (matchedGenreSlug != null && matchedGenreSlug.isNotEmpty) {
+      final genrePage = await _tryGenreSlug(matchedGenreSlug, page);
+      if (genrePage != null) return genrePage;
+    }
+
     if (_usesLoadMore == true && page > 1) {
-      final loaded = await _loadMore(page: page, order: order, query: query);
+      final loaded = await _loadMore(page: page, order: order, query: cleanQuery);
       if (loaded.mangas.isNotEmpty) return loaded;
     }
 
     final response = await _get(
-      _archiveUri(page: page, order: order, query: query),
+      _archiveUri(page: page, order: order, query: cleanQuery),
     );
     final document = _document(response);
+    _recordExtractedGenres(
+      extractGenresFromDocument(document, baseUri: Uri.tryParse(baseUrl)),
+    );
     _usesLoadMore ??= document.querySelector('nav.navigation-ajax') != null;
     final mangas = _parseCards(document);
     if (mangas.isNotEmpty) {
@@ -116,35 +215,17 @@ class MadaraSource implements MangaSource {
     }
 
     if (_usesLoadMore != false) {
-      final loaded = await _loadMore(page: page, order: order, query: query);
+      final loaded = await _loadMore(page: page, order: order, query: cleanQuery);
       if (loaded.mangas.isNotEmpty) {
         _usesLoadMore = true;
         return loaded;
       }
     }
-    if (query.trim().isNotEmpty) {
-      final slug = query
-          .trim()
-          .toLowerCase()
-          .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
-          .replaceAll(RegExp(r'^-+|-+$'), '');
+    if (cleanQuery.isNotEmpty) {
+      final slug = matchedGenreSlug ?? genreSlug(cleanQuery);
       if (slug.isNotEmpty) {
-        final pagePath = page <= 1 ? '' : 'page/$page/';
-        for (final path in [
-          '/$_mangaPath-genre/$slug/$pagePath',
-          '/genre/$slug/$pagePath',
-        ]) {
-          try {
-            final gDoc = _document(await _get(_resolve(path)));
-            final gMangas = _parseCards(gDoc);
-            if (gMangas.isNotEmpty) {
-              return SourceMangaPage(
-                mangas: gMangas,
-                hasNextPage: _hasNextPage(gDoc),
-              );
-            }
-          } catch (_) {}
-        }
+        final genrePage = await _tryGenreSlug(slug, page);
+        if (genrePage != null) return genrePage;
       }
     }
     throw MangaSourceException('Katalog Madara $name belum dikenali.');

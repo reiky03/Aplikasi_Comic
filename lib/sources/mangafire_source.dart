@@ -4,11 +4,12 @@ import 'package:html/parser.dart' as html_parser;
 import 'package:http/http.dart' as http;
 
 import '../data/kizen_http_client.dart';
+import 'genre_extractor.dart';
 import 'manga_source.dart';
 
 /// Parser API MangaFire. Situs ini tidak mengirim katalog/chapter lewat HTML;
 /// semua data reader diambil dari endpoint JSON resminya.
-class MangaFireSource implements MangaSource {
+class MangaFireSource implements MangaSource, GenreCatalogSource {
   MangaFireSource({
     this.name = 'MangaFire',
     this.baseUrl = 'https://mangafire.to',
@@ -25,6 +26,44 @@ class MangaFireSource implements MangaSource {
 
   final String lang;
   final http.Client _client;
+  List<String>? _cachedGenres;
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async {
+    final cached = _cachedGenres;
+    if (cached != null && cached.isNotEmpty) return cached;
+    for (final path in const ['/api/genres', '/api/filters']) {
+      try {
+        final json = await _getJson(path);
+        final extracted = extractGenresFromJson(json);
+        if (extracted.isNotEmpty) {
+          _cachedGenres = List<String>.unmodifiable(
+            extracted.map((g) => g.name),
+          );
+          return _cachedGenres!;
+        }
+      } catch (_) {}
+    }
+    try {
+      final response = await _client
+          .get(
+            _baseUri.resolve('/filter'),
+            headers: {..._headers, 'Accept': 'text/html,*/*'},
+          )
+          .timeout(const Duration(seconds: 12));
+      if (response.statusCode == 200) {
+        final doc = html_parser.parse(response.body);
+        final extracted = extractGenresFromDocument(doc, baseUri: _baseUri);
+        if (extracted.isNotEmpty) {
+          _cachedGenres = List<String>.unmodifiable(
+            extracted.map((g) => g.name),
+          );
+          return _cachedGenres!;
+        }
+      }
+    } catch (_) {}
+    return _cachedGenres ?? const [];
+  }
 
   Map<String, String> get _headers => {
     'Accept': 'application/json',

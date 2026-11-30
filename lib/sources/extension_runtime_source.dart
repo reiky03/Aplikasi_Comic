@@ -14,7 +14,7 @@ import 'natsuid_source.dart';
 import 'softkomik_source.dart';
 import 'sveltekit_comic_source.dart';
 
-class ExtensionRuntimeSource implements MangaSource {
+class ExtensionRuntimeSource implements MangaSource, GenreCatalogSource {
   ExtensionRuntimeSource({
     required this.name,
     required this.packageName,
@@ -60,6 +60,21 @@ class ExtensionRuntimeSource implements MangaSource {
   final AlternativeSourceMethods _alternatives;
   final List<MangaSource> _fallbackSources;
   final Map<int, String> _popularSignatures = {};
+  List<String>? _cachedGenres;
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async {
+    final cached = _cachedGenres;
+    if (cached != null && cached.isNotEmpty) return cached;
+    for (final candidate in [_fallback, ..._fallbackSources, _alternatives]) {
+      final genres = await fetchSourceGenresSafely(candidate);
+      if (genres.isNotEmpty) {
+        _cachedGenres = genres;
+        return genres;
+      }
+    }
+    return const [];
+  }
 
   static List<MangaSource> _buildFallbackSources({
     required String name,

@@ -7,6 +7,7 @@ import '../data/extension_runtime.dart';
 import '../data/kizen_http_client.dart';
 import '../data/source_session_store.dart';
 import '../data/source_url.dart';
+import 'genre_extractor.dart';
 import 'manga_source.dart';
 
 /// Sumber bawaan untuk IMHentai (https://imhentai.xxx).
@@ -15,7 +16,7 @@ import 'manga_source.dart';
 /// Seluruh halaman pembaca (page list) dihitung langsung dari metadata
 /// gambar JSON tersemat (`load_server`, `load_dir`, `load_id`, dan `g_th`)
 /// sehingga pembacaan cepat tanpa perlu request halaman satu per satu.
-class ImhentaiSource implements MangaSource {
+class ImhentaiSource implements MangaSource, GenreCatalogSource {
   ImhentaiSource({
     this.name = 'IMHentai',
     this.baseUrl = 'https://imhentai.xxx',
@@ -29,6 +30,31 @@ class ImhentaiSource implements MangaSource {
   final String baseUrl;
 
   final http.Client _client;
+  List<String>? _cachedGenres;
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async {
+    final cached = _cachedGenres;
+    if (cached != null && cached.isNotEmpty) return cached;
+    for (final path in const ['/tags/', '/']) {
+      try {
+        final doc = await _fetchDocument('$baseUrl$path');
+        final extracted = extractGenresFromDocument(
+          doc,
+          baseUri: Uri.tryParse(baseUrl),
+        );
+        if (extracted.isNotEmpty) {
+          _cachedGenres = List<String>.unmodifiable(
+            extracted.map((g) => g.name),
+          );
+          return _cachedGenres!;
+        }
+      } on MangaSourceWebViewException {
+        return const [];
+      } catch (_) {}
+    }
+    return _cachedGenres ?? const [];
+  }
 
   Map<String, String> get _headers {
     final session = SourceSessionStore.headersFor(baseUrl);

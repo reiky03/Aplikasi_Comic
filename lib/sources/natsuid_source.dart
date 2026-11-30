@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 
 import '../data/kizen_http_client.dart';
 import '../data/source_session_store.dart';
+import 'genre_extractor.dart';
 import 'manga_source.dart';
 
 /// Parser native untuk situs bertema WordPress "NatsuId" (dipakai Ikiru) —
@@ -17,7 +18,7 @@ import 'manga_source.dart';
 /// order/orderby AJAX-nya tidak bisa dipastikan tanpa akses situs
 /// langsung). Detail komik, daftar chapter, dan daftar halaman (bagian
 /// inti "baca komik") diporting 1:1 sesuai referensi.
-class NatsuIdSource implements MangaSource {
+class NatsuIdSource implements MangaSource, GenreCatalogSource {
   NatsuIdSource({
     required this.name,
     required this.baseUrl,
@@ -39,6 +40,92 @@ class NatsuIdSource implements MangaSource {
   final http.Client _client;
   final _random = Random();
   String? _searchNonce;
+  List<String>? _cachedGenres;
+  final Map<String, ({String? slug, int? termId})> _genreMeta = {};
+
+  void _recordExtractedGenres(List<ExtractedGenre> extracted) {
+    if (extracted.isEmpty) return;
+    final names = <String>[...?_cachedGenres];
+    for (final entry in extracted) {
+      final key = entry.name.toLowerCase();
+      final slug = entry.slug;
+      final parsedId = slug == null ? null : int.tryParse(slug);
+      final prev = _genreMeta[key];
+      _genreMeta[key] = (
+        slug: (slug != null && parsedId == null && slug.isNotEmpty)
+            ? slug
+            : prev?.slug,
+        termId: parsedId ?? prev?.termId,
+      );
+      if (!names.any((n) => n.toLowerCase() == key)) {
+        names.add(entry.name);
+      }
+    }
+    _cachedGenres = sortAndDedupeGenreNames(names);
+  }
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async {
+    final cached = _cachedGenres;
+    if (cached != null && cached.isNotEmpty) return cached;
+
+    for (final path in const [
+      '/wp-json/wp/v2/genre',
+      '/wp-json/wp/v2/genres',
+      '/wp-json/wp/v2/wp-manga-genre',
+    ]) {
+      try {
+        final res = await _get(
+          Uri.parse('$_currentBaseUrl$path').replace(
+            queryParameters: {'per_page': '100'},
+          ),
+        );
+        if (res.statusCode == 200) {
+          final decoded = _decodeJsonResponse(res.body);
+          if (decoded is List) {
+            final extracted = <ExtractedGenre>[];
+            for (final raw in decoded.whereType<Map>()) {
+              final map = Map<String, dynamic>.from(raw);
+              final label = normalizeGenreLabel('${map['name'] ?? ''}');
+              if (label == null) continue;
+              final slug = '${map['slug'] ?? ''}'.trim();
+              final id = (map['id'] as num?)?.toInt();
+              _genreMeta[label.toLowerCase()] = (
+                slug: slug.isNotEmpty ? slug : genreSlug(label),
+                termId: id,
+              );
+              extracted.add(
+                ExtractedGenre(
+                  name: label,
+                  slug: slug.isNotEmpty ? slug : null,
+                ),
+              );
+            }
+            _recordExtractedGenres(extracted);
+            if (_cachedGenres != null && _cachedGenres!.isNotEmpty) {
+              return _cachedGenres!;
+            }
+          }
+        }
+      } on MangaSourceWebViewException {
+        return const [];
+      } catch (_) {}
+    }
+
+    try {
+      final homeRes = await _get(Uri.parse('$_currentBaseUrl/'));
+      if (homeRes.statusCode == 200) {
+        final doc = html_parser.parse(homeRes.body);
+        _recordExtractedGenres(
+          extractGenresFromDocument(
+            doc,
+            baseUri: Uri.tryParse(_currentBaseUrl),
+          ),
+        );
+      }
+    } catch (_) {}
+    return _cachedGenres ?? const [];
+  }
 
   String get currentBaseUrl => _currentBaseUrl;
 
@@ -265,12 +352,14 @@ class NatsuIdSource implements MangaSource {
     required int page,
     String? search,
     bool latest = false,
+    int? genreId,
   }) async {
     final url = Uri.parse('$_currentBaseUrl/wp-json/wp/v2/manga').replace(
       queryParameters: {
         'page': '$page',
         'per_page': '20',
         '_embed': '',
+        if (genreId != null) 'genre': '$genreId',
         if (search != null && search.isNotEmpty) 'search': search,
         if (latest) 'orderby': 'modified',
         if (latest) 'order': 'desc',
@@ -729,9 +818,21 @@ class NatsuIdSource implements MangaSource {
 
   @override
   Future<SourceMangaPage> fetchSearch(String query, int page) async {
+    final cleanQuery = query.trim();
+    final matchedGenre = _genreMeta[cleanQuery.toLowerCase()];
+    if (matchedGenre?.termId != null) {
+      try {
+        final byTerm = await _legacyList(
+          page: page,
+          genreId: matchedGenre!.termId,
+        );
+        if (byTerm.mangas.isNotEmpty) return byTerm;
+      } catch (_) {}
+    }
+
     try {
       final home = await _nuxtHomeList(latest: false);
-      final q = query.toLowerCase().trim();
+      final q = cleanQuery.toLowerCase();
       final filtered = home.mangas
           .where((m) => m.title.toLowerCase().contains(q))
           .toList();

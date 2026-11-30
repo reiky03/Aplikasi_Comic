@@ -17,7 +17,7 @@ import 'universal_html_source.dart';
 /// jaring pengaman untuk extension repo yang struktur situsnya ternyata
 /// cocok dengan tema WordPress lain. Dengan begitu jalur extension yang sudah
 /// berhasil tetap menjadi prioritas dan tidak ikut diubah.
-class AlternativeSourceMethods implements MangaSource {
+class AlternativeSourceMethods implements MangaSource, GenreCatalogSource {
   AlternativeSourceMethods({
     required this.name,
     required this.baseUrl,
@@ -122,6 +122,15 @@ class AlternativeSourceMethods implements MangaSource {
           (pages) => pages.isNotEmpty,
         ) ??
         const [];
+  }
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async {
+    for (final strategy in _strategies) {
+      final genres = await fetchSourceGenresSafely(strategy);
+      if (genres.isNotEmpty) return genres;
+    }
+    return const [];
   }
 
   Future<T?> _first<T>(

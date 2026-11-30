@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import '../data/extension_runtime.dart';
 import '../data/kizen_http_client.dart';
 import '../data/source_session_store.dart';
+import 'genre_extractor.dart';
 import 'manga_source.dart';
 
 /// Sumber bawaan untuk Doujindesu (https://doujin.desu.xxx).
@@ -12,7 +13,7 @@ import 'manga_source.dart';
 /// XOR bergulir per jam (_enc_resp_). Parser ini membaca langsung API JSON
 /// resmi Doujindesu sehingga bekerja 100% cepat dan stabil, baik ekstensi APK
 /// terpasang maupun tidak, di Android, Web, dan desktop.
-class DoujindesuSource implements MangaSource {
+class DoujindesuSource implements MangaSource, GenreCatalogSource {
   DoujindesuSource({
     this.name = 'Doujindesu',
     this.baseUrl = 'https://doujin.desu.xxx',
@@ -26,6 +27,28 @@ class DoujindesuSource implements MangaSource {
   final String baseUrl;
 
   final http.Client _client;
+  List<String>? _cachedGenres;
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async {
+    final cached = _cachedGenres;
+    if (cached != null && cached.isNotEmpty) return cached;
+    for (final path in const ['/api/genres', '/api/v2/genres', '/api/tags']) {
+      try {
+        final json = await _fetchApi(path);
+        final extracted = extractGenresFromJson(json);
+        if (extracted.isNotEmpty) {
+          _cachedGenres = List<String>.unmodifiable(
+            extracted.map((g) => g.name),
+          );
+          return _cachedGenres!;
+        }
+      } on MangaSourceWebViewException {
+        return const [];
+      } catch (_) {}
+    }
+    return _cachedGenres ?? const [];
+  }
 
   static const _salt =
       'doujindesu-scrapers-cannot-read-this-super-secret-salt-2026-v2';

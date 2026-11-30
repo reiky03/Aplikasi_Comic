@@ -15,7 +15,7 @@ import 'universal_html_source.dart';
 
 /// Parser otomatis untuk sumber custom yang belum punya parserKind tersimpan.
 /// Urutannya sengaja paling spesifik dulu, baru parser HTML umum.
-class AdaptiveSource implements MangaSource {
+class AdaptiveSource implements MangaSource, GenreCatalogSource {
   AdaptiveSource({
     required this.name,
     required this.baseUrl,
@@ -39,6 +39,34 @@ class AdaptiveSource implements MangaSource {
 
   final List<MangaSource> _strategies;
   final Map<int, String> _popularSignatures = {};
+  List<String>? _cachedGenres;
+
+  @override
+  Future<List<String>> fetchAvailableGenres() async {
+    final cached = _cachedGenres;
+    if (cached != null && cached.isNotEmpty) return cached;
+
+    final popularPreferred = _preferredStrategyIndexes[_cacheKey('popular')];
+    final latestPreferred = _preferredStrategyIndexes[_cacheKey('latest')];
+    final orderedIndexes = <int>[
+      if (popularPreferred != null && popularPreferred < _strategies.length)
+        popularPreferred,
+      if (latestPreferred != null &&
+          latestPreferred < _strategies.length &&
+          latestPreferred != popularPreferred)
+        latestPreferred,
+      for (var i = 0; i < _strategies.length; i++)
+        if (i != popularPreferred && i != latestPreferred) i,
+    ];
+    for (final i in orderedIndexes) {
+      final genres = await fetchSourceGenresSafely(_strategies[i]);
+      if (genres.isNotEmpty) {
+        _cachedGenres = genres;
+        return genres;
+      }
+    }
+    return const [];
+  }
 
   static final Map<String, int> _preferredStrategyIndexes = {};
 
