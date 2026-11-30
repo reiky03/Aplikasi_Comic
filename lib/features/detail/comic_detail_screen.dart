@@ -4,6 +4,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -22,6 +23,7 @@ import '../../data/sources_state.dart';
 import '../../data/vpn_state.dart';
 import '../../sources/manga_source.dart';
 import '../../sources/source_catalog.dart';
+import '../browse/source_detail_screen.dart';
 import '../browse/web_view_screen.dart';
 import '../reader/reader_screen.dart';
 
@@ -939,12 +941,39 @@ class _ComicDetailScreenState extends ConsumerState<ComicDetailScreen> {
                               ),
                             ),
                             const SizedBox(height: 8),
-                            Text(
-                              current.src,
-                              style: AppTypography.jakarta(
-                                size: 13,
-                                weight: FontWeight.w600,
-                                color: AppColors.accentText,
+                            InkWell(
+                              onTap: () {
+                                final src = _comicSource;
+                                if (src != null) {
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => SourceDetailScreen(
+                                        sourceId: src.id,
+                                        fallbackSource: src,
+                                      ),
+                                    ),
+                                  );
+                                }
+                              },
+                              borderRadius: BorderRadius.circular(4),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    current.src,
+                                    style: AppTypography.jakarta(
+                                      size: 13,
+                                      weight: FontWeight.w600,
+                                      color: AppColors.accentText,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Icon(
+                                    LucideIcons.chevronRight,
+                                    size: 13,
+                                    color: AppColors.accentText.withValues(alpha: 0.6),
+                                  ),
+                                ],
                               ),
                             ),
                             const SizedBox(height: 4),
@@ -962,24 +991,7 @@ class _ComicDetailScreenState extends ConsumerState<ComicDetailScreen> {
                               runSpacing: 6,
                               children: [
                                 for (final genre in _genresToShow())
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 9,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: AppColors.surfaceSunken,
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Text(
-                                      genre,
-                                      style: AppTypography.jakarta(
-                                        size: 10.5,
-                                        weight: FontWeight.w600,
-                                        color: AppColors.menuIcon,
-                                      ),
-                                    ),
-                                  ),
+                                  _buildGenreChip(genre),
                               ],
                             ),
                           ],
@@ -998,9 +1010,146 @@ class _ComicDetailScreenState extends ConsumerState<ComicDetailScreen> {
 
   List<String> _genresToShow() {
     final real = _realDetails;
-    if (real != null) return real.genres.take(4).toList();
+    if (real != null) return real.genres;
     if (widget.comic.sourceMangaUrl != null) return const [];
     return const ['Action', 'Fantasy', 'Drama'];
+  }
+
+  void _onGenreTap(String genre) {
+    final source = _comicSource;
+    if (source != null) {
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => SourceDetailScreen(
+            sourceId: source.id,
+            fallbackSource: source,
+            initialGenre: genre,
+            initialTab: SourceDiscoverTab.search,
+          ),
+        ),
+      );
+    } else {
+      AppToast.show(context, 'Mencari komik bergenre $genre...');
+    }
+  }
+
+  void _onGenreLongPress(String genre) {
+    final source = _comicSource;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => SafeArea(
+        child: Container(
+          margin: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                child: Row(
+                  children: [
+                    const Icon(LucideIcons.tag, size: 16, color: AppColors.accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Genre: $genre',
+                        style: AppTypography.jakarta(
+                          size: 14,
+                          weight: FontWeight.w700,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1, color: AppColors.border),
+              if (source != null)
+                ListTile(
+                  leading: const Icon(LucideIcons.search, size: 18, color: AppColors.accentText),
+                  title: Text(
+                    'Cari genre ini di ${source.name}',
+                    style: AppTypography.jakarta(
+                      size: 13,
+                      weight: FontWeight.w600,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _onGenreTap(genre);
+                  },
+                ),
+              ListTile(
+                leading: const Icon(LucideIcons.copy, size: 18, color: AppColors.textMuted),
+                title: Text(
+                  'Salin nama genre',
+                  style: AppTypography.jakarta(
+                    size: 13,
+                    weight: FontWeight.w500,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  Clipboard.setData(ClipboardData(text: genre));
+                  AppToast.show(context, 'Nama genre "$genre" disalin');
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGenreChip(String genre) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => _onGenreTap(genre),
+        onLongPress: () => _onGenreLongPress(genre),
+        borderRadius: BorderRadius.circular(8),
+        child: Ink(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 8,
+            vertical: 4,
+          ),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceSunken,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: AppColors.accent.withValues(alpha: 0.22),
+              width: 0.8,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                LucideIcons.tag,
+                size: 9.5,
+                color: AppColors.accentText.withValues(alpha: 0.85),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                genre,
+                style: AppTypography.jakarta(
+                  size: 10.5,
+                  weight: FontWeight.w600,
+                  color: AppColors.accentText,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   String _subtitleLine() {

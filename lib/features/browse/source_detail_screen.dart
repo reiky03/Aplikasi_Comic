@@ -21,7 +21,29 @@ import 'add_source_screen.dart';
 import 'repo_browse_tab.dart';
 import 'web_view_screen.dart';
 
-enum _DiscoverTab { popular, latest, search }
+enum SourceDiscoverTab { popular, latest, search }
+
+typedef _DiscoverTab = SourceDiscoverTab;
+
+/// Menghitung query pencarian komik yang dikirim ke sumber, menggabungkan
+/// teks judul yang diketik user dengan filter genre aktif jika ada.
+@visibleForTesting
+String computeSourceSearchQuery({
+  required String text,
+  String? genre,
+}) {
+  final cleanText = text.trim();
+  final cleanGenre = genre?.trim();
+  if (cleanText.isNotEmpty && cleanGenre != null && cleanGenre.isNotEmpty) {
+    return cleanText.toLowerCase().contains(cleanGenre.toLowerCase())
+        ? cleanText
+        : '$cleanText $cleanGenre';
+  }
+  if (cleanGenre != null && cleanGenre.isNotEmpty) {
+    return cleanGenre;
+  }
+  return cleanText;
+}
 
 /// Source Detail — spek 10: grid discover (parsable) / error state + WebView.
 class SourceDetailScreen extends ConsumerStatefulWidget {
@@ -29,12 +51,24 @@ class SourceDetailScreen extends ConsumerStatefulWidget {
     super.key,
     required this.sourceId,
     this.fallbackSource,
+    this.initialTab,
+    this.initialSearch,
+    this.initialGenre,
   });
 
   final String sourceId;
 
   /// Untuk sumber sintetis dari repository (tidak ada di sourcesProvider).
   final ComicSource? fallbackSource;
+
+  /// Tab awal saat layar dibuka (mis. langsung ke tab search).
+  final SourceDiscoverTab? initialTab;
+
+  /// Kata kunci pencarian awal (mis. dari filter luar).
+  final String? initialSearch;
+
+  /// Filter genre awal (mis. saat user men-tap genre tag di detail komik).
+  final String? initialGenre;
 
   @override
   ConsumerState<SourceDetailScreen> createState() => _SourceDetailScreenState();
@@ -43,6 +77,7 @@ class SourceDetailScreen extends ConsumerStatefulWidget {
 class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
   _DiscoverTab _tab = _DiscoverTab.popular;
   String _search = '';
+  String? _selectedGenre;
   bool _refreshing = false;
   bool _retrying = false;
   final _searchController = TextEditingController();
@@ -53,6 +88,86 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
   String? _discoverWebViewUrl;
   List<Comic> _discoverResults = const [];
   Timer? _searchDebounce;
+
+  static const kStandardGenres = <String>[
+    'Action',
+    'Adventure',
+    'Comedy',
+    'Drama',
+    'Fantasy',
+    'Historical',
+    'Horror',
+    'Isekai',
+    'Josei',
+    'Magic',
+    'Manhua',
+    'Manhwa',
+    'Martial Arts',
+    'Mecha',
+    'Medical',
+    'Mystery',
+    'Psychological',
+    'Reincarnation',
+    'Romance',
+    'School Life',
+    'Sci-Fi',
+    'Seinen',
+    'Shoujo',
+    'Shounen',
+    'Slice of Life',
+    'Sports',
+    'Super Power',
+    'Supernatural',
+    'Thriller',
+    'Tragedy',
+    'Urban',
+    'Villainess',
+  ];
+
+  List<String> get _quickGenres {
+    final list = <String>[
+      'Action',
+      'Romance',
+      'Fantasy',
+      'Adventure',
+      'Comedy',
+      'Drama',
+      'Isekai',
+      'Martial Arts',
+      'Sci-Fi',
+      'Mystery',
+      'Slice of Life',
+      'Supernatural',
+      'Horror',
+      'School Life',
+      'Manhwa',
+    ];
+    final selected = _selectedGenre?.trim();
+    if (selected != null &&
+        selected.isNotEmpty &&
+        !list.any((g) => g.toLowerCase() == selected.toLowerCase())) {
+      list.insert(0, selected);
+    }
+    return list;
+  }
+
+  List<String> get _allGenres {
+    final set = <String>{...kStandardGenres};
+    if (_selectedGenre != null && _selectedGenre!.trim().isNotEmpty) {
+      set.add(_selectedGenre!.trim());
+    }
+    if (widget.initialGenre != null && widget.initialGenre!.trim().isNotEmpty) {
+      set.add(widget.initialGenre!.trim());
+    }
+    final sorted = set.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return sorted;
+  }
+
+  String get _effectiveQuery => computeSourceSearchQuery(
+    text: _search,
+    genre: _selectedGenre,
+  );
 
   // Paginasi grid discover — sebelumnya cuma pernah fetch halaman 1 dan
   // tidak pernah nambah lagi biar pun di-refresh, jadi kelihatan "isinya
@@ -66,6 +181,17 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialGenre != null && widget.initialGenre!.trim().isNotEmpty) {
+      _selectedGenre = widget.initialGenre!.trim();
+      _tab = widget.initialTab ?? _DiscoverTab.search;
+    } else if (widget.initialTab != null) {
+      _tab = widget.initialTab!;
+    }
+    if (widget.initialSearch != null && widget.initialSearch!.trim().isNotEmpty) {
+      _search = widget.initialSearch!.trim();
+      _searchController.text = _search;
+      _tab = _DiscoverTab.search;
+    }
     _gridScrollController.addListener(_onGridScroll);
     _initMatchedSource();
     final source = _source;
@@ -197,7 +323,8 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
     final matched = _matchedSource;
     final source = _source;
     if (matched == null || source == null) return;
-    if (_tab == _DiscoverTab.search && _search.trim().isEmpty) return;
+    final query = _effectiveQuery;
+    if (_tab == _DiscoverTab.search && query.isEmpty) return;
     setState(() => _loadingMore = true);
     final nextPage = _discoverPage + 1;
     final requestId = ++_discoverRequestId;
@@ -206,7 +333,7 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
         _DiscoverTab.popular => await matched.fetchPopular(nextPage),
         _DiscoverTab.latest => await matched.fetchLatest(nextPage),
         _DiscoverTab.search => await matched.fetchSearch(
-          _search.trim(),
+          query,
           nextPage,
         ),
       };
@@ -262,7 +389,8 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
     final matched = _matchedSource;
     if (matched == null) return;
     final requestId = ++_discoverRequestId;
-    if (_tab == _DiscoverTab.search && _search.trim().isEmpty) {
+    final query = _effectiveQuery;
+    if (_tab == _DiscoverTab.search && query.isEmpty) {
       setState(() {
         _discoverResults = const [];
         _discoverLoading = false;
@@ -283,7 +411,7 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
       final result = switch (_tab) {
         _DiscoverTab.popular => await matched.fetchPopular(page),
         _DiscoverTab.latest => await matched.fetchLatest(page),
-        _DiscoverTab.search => await matched.fetchSearch(_search.trim(), page),
+        _DiscoverTab.search => await matched.fetchSearch(query, page),
       };
       if (!mounted || requestId != _discoverRequestId) return;
       setState(() {
@@ -308,12 +436,33 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
 
   void _onSearchChanged(String value) {
     setState(() => _search = value);
+    if (_tab != _DiscoverTab.search && value.trim().isNotEmpty) {
+      _switchTab(_DiscoverTab.search);
+      return;
+    }
     if (_matchedSource == null || _tab != _DiscoverTab.search) return;
     _searchDebounce?.cancel();
     _searchDebounce = Timer(const Duration(milliseconds: 500), () {
       final source = _source;
       if (source != null) _loadDiscover(source);
     });
+  }
+
+  void _selectGenre(String? genre) {
+    final next = _selectedGenre == genre ? null : genre;
+    setState(() {
+      _selectedGenre = next;
+      if (next != null) {
+        _tab = _DiscoverTab.search;
+      }
+    });
+    if (_gridScrollController.hasClients) {
+      _gridScrollController.jumpTo(0);
+    }
+    final source = _source;
+    if (source != null && _matchedSource != null) {
+      _loadDiscover(source);
+    }
   }
 
   void _switchTab(_DiscoverTab tab) {
@@ -724,7 +873,7 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
       items = _discoverResults;
     } else {
       final discover = _discoverItems(source);
-      final q = _search.trim().toLowerCase();
+      final q = _effectiveQuery.toLowerCase();
       items = _tab == _DiscoverTab.search && q.isNotEmpty
           ? discover.where((c) => c.title.toLowerCase().contains(q)).toList()
           : discover;
@@ -820,50 +969,226 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
             ),
           ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(18, 2, 18, 8),
-          child: Container(
-            height: 44,
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            decoration: BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.circular(13),
-              border: Border.all(color: AppColors.border),
-            ),
-            child: Row(
-              children: [
-                const Icon(
-                  AppIcons.search,
-                  size: 17,
-                  color: AppColors.textFaint,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: TextField(
-                    controller: _searchController,
-                    onChanged: _onSearchChanged,
-                    cursorColor: AppColors.accent,
-                    style: AppTypography.jakarta(
-                      size: 13.5,
-                      weight: FontWeight.w400,
-                    ),
-                    decoration: InputDecoration(
-                      isCollapsed: true,
-                      border: InputBorder.none,
-                      hintText: 'Cari komik di ${source.name}…',
-                      hintStyle: AppTypography.jakarta(
-                        size: 13.5,
-                        weight: FontWeight.w400,
+          padding: const EdgeInsets.fromLTRB(18, 2, 18, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: Container(
+                  height: 44,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        AppIcons.search,
+                        size: 17,
                         color: AppColors.textFaint,
                       ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _searchController,
+                          onChanged: _onSearchChanged,
+                          cursorColor: AppColors.accent,
+                          style: AppTypography.jakarta(
+                            size: 13.5,
+                            weight: FontWeight.w400,
+                          ),
+                          decoration: InputDecoration(
+                            isCollapsed: true,
+                            border: InputBorder.none,
+                            hintText: _selectedGenre != null
+                                ? 'Cari di genre ${_selectedGenre!}…'
+                                : 'Cari komik di ${source.name}…',
+                            hintStyle: AppTypography.jakarta(
+                              size: 13,
+                              weight: FontWeight.w400,
+                              color: AppColors.textFaint,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (_search.isNotEmpty)
+                        GestureDetector(
+                          onTap: () {
+                            _searchController.clear();
+                            _onSearchChanged('');
+                          },
+                          child: const Padding(
+                            padding: EdgeInsets.all(4),
+                            child: Icon(
+                              LucideIcons.x,
+                              size: 15,
+                              color: AppColors.textFaint,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              InkWell(
+                onTap: () => _openFilterSheet(source),
+                borderRadius: BorderRadius.circular(13),
+                child: Container(
+                  height: 44,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: _selectedGenre != null
+                        ? AppColors.accent.withValues(alpha: 0.15)
+                        : AppColors.surface,
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(
+                      color: _selectedGenre != null
+                          ? AppColors.accent.withValues(alpha: 0.6)
+                          : AppColors.border,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        LucideIcons.slidersHorizontal,
+                        size: 16,
+                        color: _selectedGenre != null
+                            ? AppColors.accentText
+                            : AppColors.textMuted,
+                      ),
+                      if (_selectedGenre != null) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.accent,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            '1',
+                            style: AppTypography.jakarta(
+                              size: 10,
+                              weight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: SizedBox(
+            height: 32,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              itemCount: 1 + _quickGenres.length,
+              itemBuilder: (context, index) {
+                if (index == 0) {
+                  final isAll = _selectedGenre == null;
+                  return _buildQuickGenreChip(
+                    label: 'Semua',
+                    isSelected: isAll,
+                    onTap: () => _selectGenre(null),
+                  );
+                }
+                final genre = _quickGenres[index - 1];
+                final isSelected =
+                    _selectedGenre?.toLowerCase() == genre.toLowerCase();
+                return _buildQuickGenreChip(
+                  label: genre,
+                  isSelected: isSelected,
+                  onTap: () => _selectGenre(genre),
+                );
+              },
+            ),
+          ),
+        ),
+        if (_selectedGenre != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
+            child: Row(
+              children: [
+                Text(
+                  'Filter aktif: ',
+                  style: AppTypography.jakarta(
+                    size: 11.5,
+                    weight: FontWeight.w500,
+                    color: AppColors.textMuted,
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.fromLTRB(8, 3, 5, 3),
+                  decoration: BoxDecoration(
+                    color: AppColors.accent.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: AppColors.accent.withValues(alpha: 0.35),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        LucideIcons.tag,
+                        size: 10,
+                        color: AppColors.accentText,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        _selectedGenre!,
+                        style: AppTypography.jakarta(
+                          size: 11,
+                          weight: FontWeight.w700,
+                          color: AppColors.accentText,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      GestureDetector(
+                        onTap: () => _selectGenre(null),
+                        child: const Padding(
+                          padding: EdgeInsets.all(2),
+                          child: Icon(
+                            LucideIcons.x,
+                            size: 11,
+                            color: AppColors.accentText,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Spacer(),
+                GestureDetector(
+                  onTap: () => _selectGenre(null),
+                  child: Text(
+                    'Hapus filter',
+                    style: AppTypography.jakarta(
+                      size: 11,
+                      weight: FontWeight.w600,
+                      color: AppColors.danger,
                     ),
                   ),
                 ),
               ],
             ),
           ),
-        ),
         Container(
-          padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
           decoration: const BoxDecoration(
             border: Border(bottom: BorderSide(color: AppColors.border)),
           ),
@@ -886,8 +1211,8 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
               ? Padding(
                   padding: const EdgeInsets.fromLTRB(30, 40, 30, 0),
                   child: Text(
-                    _tab == _DiscoverTab.search && _search.trim().isEmpty
-                        ? 'Ketik judul untuk mencari'
+                    _tab == _DiscoverTab.search && _effectiveQuery.isEmpty
+                        ? 'Pilih genre di atas atau ketik judul komik untuk mencari'
                         : 'Tidak ada hasil untuk pencarian ini',
                     textAlign: TextAlign.center,
                     style: AppTypography.jakarta(
@@ -1299,6 +1624,299 @@ class _SourceDetailScreenState extends ConsumerState<SourceDetailScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildQuickGenreChip({
+    required String label,
+    required bool isSelected,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(9),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: isSelected
+                ? AppColors.accent
+                : AppColors.surface,
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(
+              color: isSelected
+                  ? AppColors.accent
+                  : AppColors.border,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (isSelected && label != 'Semua') ...[
+                const Icon(
+                  LucideIcons.check,
+                  size: 11,
+                  color: Colors.white,
+                ),
+                const SizedBox(width: 4),
+              ],
+              Text(
+                label,
+                style: AppTypography.jakarta(
+                  size: 11.5,
+                  weight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                  color: isSelected
+                      ? Colors.white
+                      : AppColors.textSecondary,
+                ),
+              ),
+              if (isSelected && label != 'Semua') ...[
+                const SizedBox(width: 4),
+                const Icon(
+                  LucideIcons.x,
+                  size: 11,
+                  color: Colors.white,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openFilterSheet(ComicSource source) {
+    var tempGenre = _selectedGenre;
+    var searchGenreQuery = '';
+    showAppSheet<void>(
+      context,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final filteredGenres = _allGenres
+                .where(
+                  (g) => g.toLowerCase().contains(
+                    searchGenreQuery.trim().toLowerCase(),
+                  ),
+                )
+                .toList();
+
+            return Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * 0.75,
+              ),
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: AppColors.border,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      const Icon(
+                        LucideIcons.slidersHorizontal,
+                        size: 18,
+                        color: AppColors.accentText,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Filter Genre · ${source.name}',
+                          style: AppTypography.jakarta(
+                            size: 15,
+                            weight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (tempGenre != null)
+                        TextButton(
+                          onPressed: () {
+                            setSheetState(() => tempGenre = null);
+                          },
+                          child: Text(
+                            'Reset',
+                            style: AppTypography.jakarta(
+                              size: 12.5,
+                              weight: FontWeight.w600,
+                              color: AppColors.danger,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    height: 38,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceSunken,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          LucideIcons.search,
+                          size: 14,
+                          color: AppColors.textFaint,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            onChanged: (val) {
+                              setSheetState(() => searchGenreQuery = val);
+                            },
+                            style: AppTypography.jakarta(
+                              size: 12.5,
+                              weight: FontWeight.w400,
+                            ),
+                            decoration: InputDecoration(
+                              isCollapsed: true,
+                              border: InputBorder.none,
+                              hintText: 'Cari genre (mis. Action, Isekai, Romance)…',
+                              hintStyle: AppTypography.jakarta(
+                                size: 12.5,
+                                weight: FontWeight.w400,
+                                color: AppColors.textFaint,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'PILIH GENRE',
+                    style: AppTypography.jakarta(
+                      size: 10.5,
+                      weight: FontWeight.w700,
+                      color: AppColors.textMuted,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          ChoiceChip(
+                            label: Text(
+                              'Semua Genre',
+                              style: AppTypography.jakarta(
+                                size: 11.5,
+                                weight: tempGenre == null
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: tempGenre == null
+                                    ? Colors.white
+                                    : AppColors.textSecondary,
+                              ),
+                            ),
+                            selected: tempGenre == null,
+                            selectedColor: AppColors.accent,
+                            backgroundColor: AppColors.surface,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(9),
+                              side: BorderSide(
+                                color: tempGenre == null
+                                    ? AppColors.accent
+                                    : AppColors.border,
+                              ),
+                            ),
+                            onSelected: (_) {
+                              setSheetState(() => tempGenre = null);
+                            },
+                          ),
+                          for (final genre in filteredGenres) ...[
+                            ChoiceChip(
+                              label: Text(
+                                genre,
+                                style: AppTypography.jakarta(
+                                  size: 11.5,
+                                  weight: tempGenre?.toLowerCase() ==
+                                          genre.toLowerCase()
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: tempGenre?.toLowerCase() ==
+                                          genre.toLowerCase()
+                                      ? Colors.white
+                                      : AppColors.textSecondary,
+                                ),
+                              ),
+                              selected: tempGenre?.toLowerCase() ==
+                                  genre.toLowerCase(),
+                              selectedColor: AppColors.accent,
+                              backgroundColor: AppColors.surface,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(9),
+                                side: BorderSide(
+                                  color: tempGenre?.toLowerCase() ==
+                                          genre.toLowerCase()
+                                      ? AppColors.accent
+                                      : AppColors.border,
+                                ),
+                              ),
+                              onSelected: (selected) {
+                                setSheetState(() {
+                                  tempGenre = selected ? genre : null;
+                                });
+                              },
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 44,
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.accent,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      onPressed: () {
+                        Navigator.of(sheetContext).pop();
+                        _selectGenre(tempGenre);
+                      },
+                      child: Text(
+                        tempGenre != null
+                            ? 'Terapkan Filter: $tempGenre'
+                            : 'Tampilkan Semua Komik',
+                        style: AppTypography.jakarta(
+                          size: 13.5,
+                          weight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
     );
   }
 

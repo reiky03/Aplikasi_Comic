@@ -5312,3 +5312,47 @@ Verifikasi:
 - `flutter analyze`: Nol issue (0 errors, 0 warnings).
 - `flutter test -j 1`: 171/171 unit test lulus 100% (3 skipped).
 - `flutter build web`: Berhasil compile (58.1s).
+
+---
+
+### 2026-11-30 — Filter Genre & Navigasi Cepat Ala Mihon (Comic Detail + Source Browse)
+
+**Kebutuhan User**:
+- "beb tau yang itu gak yang saat buka komik nya lalu dibawahnya ada genrenya misal action atau romance dll yang kemudian saat ditekan khususnya ketika di sumbernya kita bisa sekalian cari filternya dengan komik dengan genre itu jadi bisa lebih mudah, apalagi filter pencariannya gak hanya cari judul tapi juga genre, paham gak yang kayak mihon itu?"
+
+**Root Cause & Analisis**:
+1. **Genre Chip Terpotong & Tidak Interaktif**: Di `ComicDetailScreen` (`lib/features/detail/comic_detail_screen.dart`), baris `_genresToShow()` sebelumnya membatasi hanya 4 genre (`real.genres.take(4).toList()`). Semua chip genre dirender di dalam `Container` pasif tanpa gesture handler (`onTap`/`onLongPress`). Pengguna tidak bisa mengetuk genre untuk mencari komik serupa.
+2. **Ketiadaan Filter Genre di Sumber Komik**: Di `SourceDetailScreen` (`lib/features/browse/source_detail_screen.dart`), hanya terdapat pencarian teks sederhana tanpa opsi genre filter. Mengetuk tab "Hasil Cari" mengharuskan mengetik manual dari nol, dan tidak ada pilihan filter tag cepat atau bottom sheet genre seperti pada Mihon/Tachiyomi.
+3. **Pencarian Gabungan Judul + Genre**: Ketika pengguna ingin memfilter genre tertentu sekaligus memasukkan kata kunci judul (misal: "Solo" + genre "Action"), query pencarian harus dapat dikombinasikan secara cerdas tanpa menduplikasi kata kunci (`computeSourceSearchQuery`).
+
+**Solusi & Tindakan**:
+1. **Interactive Genre Chips di Detail Komik (`comic_detail_screen.dart`)**:
+   - Menghapus pembatasan `take(4)` pada `_genresToShow()`, sehingga seluruh genre komik ditampilkan.
+   - Membuat widget `_buildGenreChip` dengan styling dark taktil Kizen (`AppColors.surfaceSunken`, border beraksen halus, ikon `LucideIcons.tag`, dan ripple touch).
+   - **Tap**: Langsung menavigasi ke `SourceDetailScreen` untuk sumber komik tersebut dengan tab pencarian dan filter genre aktif (`initialGenre: genre`, `initialTab: SourceDiscoverTab.search`).
+   - **Long Press**: Menampilkan modal bottom sheet opsi ala Mihon:
+     * Opsi 1: "Cari genre ini di [Nama Sumber]"
+     * Opsi 2: "Salin nama genre" (dengan feedback toast interaktif)
+   - Nama sumber (`current.src`) di header detail komik juga dibuat interaktif (`InkWell`) untuk langsung membuka halaman jelajah sumber tersebut.
+2. **Sistem Filter Genre Lengkap Ala Mihon di Sumber Komik (`source_detail_screen.dart`)**:
+   - Mendukung parameter `initialTab`, `initialSearch`, dan `initialGenre`.
+   - **Quick Genre Chips Bar**: Deretan chip filter horizontal yang dapat di-scroll (Semua, Action, Romance, Fantasy, Adventure, dll) di bawah search bar untuk filter kilat 1-tap.
+   - **Filter Button & Counter Badge**: Tombol filter (`LucideIcons.slidersHorizontal`) di samping search bar dengan badge indikator jumlah filter aktif.
+   - **Filter Bottom Sheet (`_openFilterSheet`)**:
+     * Katalog 30+ genre standar + genre dinamis.
+     * Pencarian real-time di dalam sheet untuk mempermudah menemukan genre spesifik.
+     * Choice chips dengan status terpilih (`AppColors.accent`).
+     * Tombol "Reset" dan "Terapkan".
+   - **Active Filter Indicator Tag**: Banner tag `[🏷️ Genre: X ✕]` dengan tombol silang cepat untuk menghapus filter seketika.
+   - **Smart Query Computation (`computeSourceSearchQuery`)**: Menggabungkan keyword pencarian dengan filter genre aktif tanpa duplikasi kata, sehingga user bisa mencari "Judul + Genre" bersamaan.
+   - Mengganti teks pencarian atau memilih genre chip otomatis mengarahkan ke tab pencarian (`SourceDiscoverTab.search`) dan memuat data secara responsif.
+3. **Pengujian Unit Baru (`source_detail_screen_test.dart`)**:
+   - Menambahkan pengujian suite `computeSourceSearchQuery`:
+     * Mengembalikan text bersih saat genre null/kosong.
+     * Mengembalikan genre jika text kosong.
+     * Menggabungkan text dan genre jika keduanya terisi.
+     * Mencegah duplikasi kata jika text sudah memuat nama genre.
+     * Menangani kondisi whitespace dan input kosong.
+4. **Verifikasi**:
+   - `flutter analyze`: Nol issue (0 errors, 0 warnings).
+   - `flutter test -j 1`: 210/210 tests lulus (3 skipped).
