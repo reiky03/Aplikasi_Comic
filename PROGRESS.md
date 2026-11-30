@@ -5404,3 +5404,27 @@ Verifikasi:
    - `flutter analyze`: Nol issue (0 errors, 0 warnings).
    - `flutter test -j 1`: 220/220 unit & widget test lulus 100% (3 skipped).
    - `flutter build web --dart-define=FAKE_AUTH=true --no-web-resources-cdn`: Berhasil compile (`✓ Built build/web`, Wasm dry run succeeded).
+
+---
+
+### 2026-11-30 (Part 3) — Rilis Major v2.0.0 (Build 38): Sinkronisasi Versi, Pembaruan README & Build Rilis Bersih
+
+**Permintaan User**:
+- "dah kah, kalau gitu lsg buat versi rilis baru beb ke 2.0.0 aja biar awalan baru, dan sebelum itu pastikan lagi performanya dah aman dan yang udah bagus2 gak ada maslaaha. lsg gas beb perbarui semuaya dan readmenya"
+
+**Tindakan & Verifikasi**:
+1. **Audit Stabilitas & Regresi terhadap Rilis Sebelumnya (`v1.2.25`)**:
+   - Memastikan seluruh optimasi reader `v1.2.25` (`reader_screen.dart`, `reader_session_image_cache.dart`), DoH + HTTP connection pool `v1.2.18` (`doh_resolver.dart`, `kizen_http_client_io.dart`), stabilitas Library & Shinigami `v1.2.23` tidak mengalami satu pun regresi atau perubahan tak disengaja (`git diff v1.2.25..HEAD --stat`).
+2. **Pembaruan Versi ke `2.0.0+38`**:
+   - [`pubspec.yaml`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/pubspec.yaml): `version: 2.0.0+38`.
+   - [`about_screen.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/features/settings/about_screen.dart): `kAppVersion = '2.0.0'`, `kAppBuild = '38'`.
+   - [`settings_screen.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/features/settings/settings_screen.dart) & [`home_shell.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/features/home/home_shell.dart): otomatis mengikuti konstanta `kAppVersion` tanpa literal hardcoded.
+3. **Pembaruan Dokumentasi & Tautan APK ([`README.md`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/README.md))**:
+   - Seluruh badge rilis, tautan unduhan APK (`v2.0.0/kizen-v2.0.0.apk`), serta seksi cara instalasi (yang sebelumnya masih tertinggal `v1.2.22`) diselaraskan penuh ke `v2.0.0`.
+   - Daftar fitur utama diperbarui mencakup *Filter & Navigasi Genre Ala Mihon* dan *Smart Multi-Website Parser Fleksibel*.
+4. **Verifikasi Build & Pengujian**:
+   - `flutter analyze`: Nol issue (0 errors, 0 warnings).
+   - `flutter test -j 1`: 220/220 test lulus (termasuk `settings_screen_test.dart` yang memverifikasi sinkronisasi `Kizen v2.0.0` dan `v2.0.0 (build 38)`).
+   - `flutter build web --dart-define=FAKE_AUTH=true --no-web-resources-cdn`: Berhasil compile (`✓ Built build/web`).
+   - Pembersihan cache build (`rm -rf build/app .dart_tool/flutter_build`) dan build APK release Android bersih (`flutter build apk --release`): Berhasil ter-build (`build/app/outputs/flutter-apk/app-release.apk`, 70.2MB, SHA-256: `c1a39babc6f747033a1c195f840fd28947d74e2e2cab99394cadeb34dada7e59`).
+   - Inspeksi biner `lib/arm64-v8a/libapp.so`: String `Kizen v2.0.0` dan `v2.0.0 (38)` terverifikasi tertanam bersih.

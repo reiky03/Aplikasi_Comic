@@ -8,8 +8,8 @@ import '../../core/widgets/widgets.dart';
 import '../../data/app_update_checker.dart';
 import '../../data/extension_runtime.dart';
 
-const kAppVersion = '1.2.25';
-const kAppBuild = '37';
+const kAppVersion = '2.0.0';
+const kAppBuild = '38';
 const _repoOwner = 'reiky03';
 const _developerHandle = '@reiky03';
 
