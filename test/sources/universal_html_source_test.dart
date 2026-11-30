@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import 'package:aplikasi_komik/data/extension_runtime.dart';
+import 'package:aplikasi_komik/sources/manga_source.dart';
 import 'package:aplikasi_komik/sources/universal_html_source.dart';
 
 void main() {
@@ -660,5 +661,180 @@ window.__NUXT__={"state":{"series":[
     expect(detail.genres, containsAll(['Action', 'Fantasy']));
     expect(chapters, hasLength(2));
     expect(chapters.first.name, 'Chapter 2');
+  });
+
+  test('heuristic structural card finder membaca situs Tailwind acak', () async {
+    final tailwindSource = UniversalHtmlSource(
+      name: 'Tailwind Custom',
+      baseUrl: 'https://tailwind.example',
+      client: MockClient((request) async {
+        if (request.url.path == '/manga/') {
+          return html('''
+<html><body>
+  <header><a href="/home"><img src="https://cdn.example/logo.png">Home</a></header>
+  <main>
+    <div class="grid grid-cols-2 gap-4">
+      <div class="rounded bg-zinc-900 p-2">
+        <a href="/baca/pedang-senja">
+          <img src="https://cdn.example/covers/pedang.webp">
+          <h4 class="font-bold">Pedang Senja</h4>
+        </a>
+      </div>
+      <div class="rounded bg-zinc-900 p-2">
+        <a href="/baca/bayangan-malam">
+          <img data-srcset="https://cdn.example/small.webp 200w, https://cdn.example/covers/bayangan-hd.webp 800w">
+          <h4 class="font-bold">Bayangan Malam</h4>
+        </a>
+      </div>
+    </div>
+  </main>
+</body></html>
+''');
+        }
+        return http.Response('not found', 404);
+      }),
+    );
+
+    final page = await tailwindSource.fetchPopular(1);
+    expect(page.mangas, hasLength(2));
+    expect(page.mangas.first.title, 'Pedang Senja');
+    expect(page.mangas.last.thumbnailUrl, 'https://cdn.example/covers/bayangan-hd.webp');
+  });
+
+  test('membaca payload Next.js App Router self.__next_f.push', () async {
+    final rscSource = UniversalHtmlSource(
+      name: 'Next App Router',
+      baseUrl: 'https://nextapp.example',
+      client: MockClient((_) async => html(r'''
+<html><body>
+<script>
+self.__next_f.push([1,"{\"series\":[{\"title\":\"Next Flight\",\"slug\":\"next-flight\",\"cover_url\":\"https://cdn.example/flight.webp\"}]}"])
+</script>
+</body></html>
+''')),
+    );
+
+    final page = await rscSource.fetchPopular(1);
+    expect(page.mangas, hasLength(1));
+    expect(page.mangas.first.title, 'Next Flight');
+    expect(page.mangas.first.url, 'https://nextapp.example/manga/next-flight/');
+  });
+
+  test('fallback ke Blogger JSON feed untuk situs Blogspot/Blogger', () async {
+    final bloggerSource = UniversalHtmlSource(
+      name: 'Blogger Komik',
+      baseUrl: 'https://komikblog.example',
+      client: MockClient((request) async {
+        if (request.url.path == '/feeds/posts/default') {
+          return http.Response('''
+{
+  "feed": {
+    "entry": [
+      {
+        "title": {"\$t": "Ksatria Blog"},
+        "link": [{"rel": "alternate", "href": "https://komikblog.example/2026/05/ksatria-blog.html"}],
+        "media\$thumbnail": {"url": "https://blogger.example/thumb/ksatria.jpg"}
+      }
+    ]
+  }
+}
+''', 200);
+        }
+        return http.Response('not found', 404);
+      }),
+    );
+
+    final page = await bloggerSource.fetchPopular(1);
+    expect(page.mangas, hasLength(1));
+    expect(page.mangas.first.title, 'Ksatria Blog');
+    expect(page.mangas.first.thumbnailUrl, 'https://blogger.example/thumb/ksatria.jpg');
+  });
+
+  test('homepage self-discovery menemukan form search dan rute genre', () async {
+    final requestedPaths = <String>[];
+    final customSource = UniversalHtmlSource(
+      name: 'Self Discover',
+      baseUrl: 'https://discover.example',
+      client: MockClient((request) async {
+        requestedPaths.add(request.url.toString());
+        if (request.url.path == '/' && request.url.queryParameters.isEmpty) {
+          return html('''
+<html><body>
+  <form action="/cari-judul" method="get">
+    <input type="search" name="kata" placeholder="Cari komik">
+  </form>
+  <nav>
+    <a href="/tag-komik/aksi-seru">Action</a>
+  </nav>
+</body></html>
+''');
+        }
+        if (request.url.path == '/cari-judul' &&
+            request.url.queryParameters['kata'] == 'Pedang') {
+          return html('''
+<html><body>
+  <div class="manga__item"><a href="/manga/pedang/" title="Pedang Sakti"><img src="https://cdn.example/pedang.jpg"></a></div>
+</body></html>
+''');
+        }
+        if (request.url.path == '/tag-komik/aksi-seru') {
+          return html('''
+<html><body>
+  <div class="manga__item"><a href="/manga/aksi-1/" title="Komik Aksi 1"><img src="https://cdn.example/aksi.jpg"></a></div>
+</body></html>
+''');
+        }
+        return http.Response('not found', 404);
+      }),
+    );
+
+    final searchPage = await customSource.fetchSearch('Pedang', 1);
+    expect(searchPage.mangas.single.title, 'Pedang Sakti');
+
+    final genrePage = await customSource.fetchSearch('Action', 1);
+    expect(genrePage.mangas.single.title, 'Komik Aksi 1');
+  });
+
+  test('heuristic reader image density mengekstrak halaman tanpa class reader standar & dukung noscript', () async {
+    final readerSource = UniversalHtmlSource(
+      name: 'Custom Reader',
+      baseUrl: 'https://reader.example',
+      client: MockClient((_) async => html('''
+<html><body>
+  <header><img src="https://cdn.example/site-logo.png"></header>
+  <div class="flex flex-col items-center gap-1">
+    <img src="data:image/gif;base64,R0lGOD" class="lazy"><noscript><img src="https://cdn.example/ch1/01.webp"></noscript>
+    <img data-full-url="https://cdn.example/ch1/02.webp">
+    <img src="https://cdn.example/ch1/03.webp">
+  </div>
+  <footer><img src="https://cdn.example/banner.jpg"></footer>
+</body></html>
+''')),
+    );
+
+    final pages = await readerSource.fetchPageList('/baca/ch-1');
+    expect(pages.map((p) => p.imageUrl), [
+      'https://cdn.example/ch1/01.webp',
+      'https://cdn.example/ch1/02.webp',
+      'https://cdn.example/ch1/03.webp',
+    ]);
+  });
+
+  test('early-exit langsung melempar MangaSourceWebViewException saat kena Cloudflare 403', () async {
+    var requestCount = 0;
+    final cfSource = UniversalHtmlSource(
+      name: 'CF Site',
+      baseUrl: 'https://cf.example',
+      client: MockClient((_) async {
+        requestCount++;
+        return http.Response('Just a moment... challenges.cloudflare.com', 403);
+      }),
+    );
+
+    await expectLater(
+      cfSource.fetchPopular(1),
+      throwsA(isA<MangaSourceWebViewException>()),
+    );
+    expect(requestCount, lessThanOrEqualTo(3));
   });
 }

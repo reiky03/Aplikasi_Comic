@@ -380,15 +380,6 @@ class _ComicDetailScreenState extends ConsumerState<ComicDetailScreen> {
     _loadReal(fromVpn: true);
   }
 
-  /// Versi terkini dari library bila ada (progress bisa berubah).
-  Comic _current(WidgetRef ref) {
-    final library = ref.watch(libraryProvider);
-    for (final c in library) {
-      if (c.id == widget.comic.id) return c;
-    }
-    return widget.comic;
-  }
-
   @override
   Widget build(BuildContext context) {
     // Dengarkan perubahan sources dan repositories dari Firestore: jika chapter
@@ -410,9 +401,16 @@ class _ComicDetailScreenState extends ConsumerState<ComicDetailScreen> {
       }
     });
 
-    final current = _current(ref);
     final library = ref.watch(libraryProvider);
-    final inLibrary = library.any((c) => c.id == current.id);
+    Comic? inLibComic;
+    for (final c in library) {
+      if (c.id == widget.comic.id) {
+        inLibComic = c;
+        break;
+      }
+    }
+    final current = inLibComic ?? widget.comic;
+    final inLibrary = inLibComic != null;
     final chapters = _chaptersToShow(current);
     final readCount = chapters.where((c) => c.read).length;
     final totalChapters = _realChapters?.length ?? current.ch;
@@ -443,18 +441,19 @@ class _ComicDetailScreenState extends ConsumerState<ComicDetailScreen> {
                     // Lazy: cuma chapter dekat viewport yang di-build —
                     // penting untuk komik dengan ratusan chapter.
                     delegate: SliverChildBuilderDelegate(
-                      (context, i) => _ChapterRow(
+                      (context, i) => RepaintBoundary(
                         key: ValueKey(
-                          orderedChapters[i].sourceUrl ??
-                              orderedChapters[i].num,
+                          '${orderedChapters[i].sourceUrl ?? orderedChapters[i].num}_$i',
                         ),
-                        comic: current,
-                        chapter: orderedChapters[i],
-                        onTap: () => _openReader(
-                          context,
-                          current,
-                          orderedChapters[i].num,
-                          orderedChapters[i].sourceUrl,
+                        child: _ChapterRow(
+                          comic: current,
+                          chapter: orderedChapters[i],
+                          onTap: () => _openReader(
+                            context,
+                            current,
+                            orderedChapters[i].num,
+                            orderedChapters[i].sourceUrl,
+                          ),
                         ),
                       ),
                       childCount: orderedChapters.length,
@@ -1459,7 +1458,6 @@ class _Chapter {
 
 class _ChapterRow extends ConsumerWidget {
   const _ChapterRow({
-    super.key,
     required this.comic,
     required this.chapter,
     required this.onTap,

@@ -130,4 +130,24 @@ void main() {
     expect(pages[0].imageUrl, 'https://cdn.example/pages/001.jpg');
     expect(pages[1].imageUrl, 'https://cdn.example/pages/002.jpg');
   });
+
+  test('fetchSearch fallback ke /genres/<slug>/ saat ?title= kosong', () async {
+    final genreSource = MangaThemesiaSource(
+      name: 'Themesia Genre',
+      baseUrl: 'https://themesia.example',
+      client: MockClient((request) async {
+        if (request.url.path == '/genres/martial-arts/') {
+          return http.Response('''
+<div class="listupd"><div class="bs"><div class="bsx">
+  <a href="/manga/peerless-dad/" title="Peerless Dad"><img src="https://cdn.example/dad.jpg"></a>
+</div></div></div>
+''', 200);
+        }
+        return http.Response('<html><body></body></html>', 200);
+      }),
+    );
+
+    final result = await genreSource.fetchSearch('Martial Arts', 1);
+    expect(result.mangas.single.title, 'Peerless Dad');
+  });
 }

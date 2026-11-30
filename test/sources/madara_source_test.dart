@@ -121,6 +121,22 @@ void main() {
 
     expect(paths, ['/webtoons/', '/webtoons/page/2/']);
   });
+
+  test('fetchSearch fallback ke /manga-genre/<slug>/ saat ?s= kosong', () async {
+    final source = MadaraSource(
+      name: 'Madara Genre',
+      baseUrl: 'https://madara.example',
+      client: MockClient((request) async {
+        if (request.url.path == '/manga-genre/martial-arts/') {
+          return http.Response(_cardHtml('Nano Machine', 'nano-machine'), 200);
+        }
+        return http.Response('<html><body></body></html>', 200);
+      }),
+    );
+
+    final result = await source.fetchSearch('Martial Arts', 1);
+    expect(result.mangas.single.title, 'Nano Machine');
+  });
 }
 
 String _cardHtml(String title, String slug) =>

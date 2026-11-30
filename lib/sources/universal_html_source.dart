@@ -55,6 +55,11 @@ class UniversalHtmlSource implements MangaSource {
   static const _maxEmbeddedJsonScriptLength = 180000;
   static const _maxInlineJsonScriptLength = 220000;
   static const _maxRawImageScanLength = 450000;
+  static const _htmlCacheTtl = Duration(seconds: 45);
+  static const _maxHtmlCacheEntries = 10;
+
+  final Map<String, ({Document doc, DateTime fetchedAt})> _htmlCache = {};
+  _SiteDiscovery? _siteDiscovery;
 
   Map<String, String> get _headers {
     final sessionHeaders = SourceSessionStore.headersFor(baseUrl);
@@ -76,8 +81,29 @@ class UniversalHtmlSource implements MangaSource {
 
   Uri _absUri(Uri uri) => Uri.parse(baseUrl).resolveUri(uri);
 
+  Document _cacheAndParse(String cacheKey, String htmlBody, Uri requestUrl) {
+    final doc = html_parser.parse(htmlBody);
+    final baseOrigin = Uri.tryParse(baseUrl)?.host.toLowerCase();
+    if (requestUrl.host.toLowerCase() == baseOrigin &&
+        (requestUrl.path.isEmpty || requestUrl.path == '/')) {
+      _extractSiteDiscovery(doc);
+    }
+    _htmlCache.remove(cacheKey);
+    _htmlCache[cacheKey] = (doc: doc, fetchedAt: DateTime.now());
+    while (_htmlCache.length > _maxHtmlCacheEntries) {
+      _htmlCache.remove(_htmlCache.keys.first);
+    }
+    return doc;
+  }
+
   Future<Document> _getHtml(Uri url) async {
     final requestUrl = _absUri(url);
+    final cacheKey = requestUrl.toString();
+    final cached = _htmlCache[cacheKey];
+    if (cached != null &&
+        DateTime.now().difference(cached.fetchedAt) < _htmlCacheTtl) {
+      return cached.doc;
+    }
     late final http.Response response;
     try {
       response = await _client
@@ -92,6 +118,15 @@ class UniversalHtmlSource implements MangaSource {
       if (_shouldTryRenderedHtml(response.statusCode)) {
         final rendered = await _getRenderedHtml(requestUrl);
         if (rendered != null) return rendered;
+      }
+      if (response.statusCode == 403 ||
+          response.body.contains('Just a moment') ||
+          response.body.contains('challenges.cloudflare.com')) {
+        throw MangaSourceWebViewException(
+          url: cacheKey,
+          message:
+              '$name membutuhkan verifikasi browser (HTTP ${response.statusCode}). Buka WebView untuk lanjut.',
+        );
       }
       throw MangaSourceException(
         '$name mengembalikan status ${response.statusCode}.',
@@ -108,11 +143,12 @@ class UniversalHtmlSource implements MangaSource {
         lower.contains('error establishing a redis connection')) {
       final rendered = await _getRenderedHtml(requestUrl);
       if (rendered != null) return rendered;
-      throw MangaSourceException(
-        '$name butuh sesi browser. Buka lewat WebView dulu.',
+      throw MangaSourceWebViewException(
+        url: cacheKey,
+        message: '$name butuh sesi browser. Buka lewat WebView dulu.',
       );
     }
-    return html_parser.parse(response.body);
+    return _cacheAndParse(cacheKey, response.body, requestUrl);
   }
 
   Future<Document?> _getRenderedHtml(Uri url) async {
@@ -226,16 +262,30 @@ class UniversalHtmlSource implements MangaSource {
       'data-original',
       'data-url',
       'data-lazy',
+      'data-lazyload',
+      'data-full-url',
+      'data-high-res-src',
+      'data-image-src',
       'data-image',
+      'data-echo',
+      'data-bg',
+      'data-pagespeed-lazy-src',
       'data-thumb',
       'data-background-image',
+      'data-srcset',
       'srcset',
       'src',
     ]) {
       var value = img.attributes[attr];
       if (value == null) continue;
-      if (attr == 'srcset') {
-        value = value.split(',').first.trim().split(' ').first;
+      if (attr == 'srcset' || attr == 'data-srcset') {
+        final candidates = value
+            .split(',')
+            .map((part) => part.trim().split(RegExp(r'\s+')).first)
+            .where((part) => part.isNotEmpty)
+            .toList();
+        if (candidates.isEmpty) continue;
+        value = candidates.last;
       }
       value = _decodeEmbeddedUrl(value);
       if (_isRealImageUrl(value)) return _absUrl(value);
@@ -247,6 +297,18 @@ class UniversalHtmlSource implements MangaSource {
     if (_isRealImageUrl(background)) {
       return _absUrl(_decodeEmbeddedUrl(background!));
     }
+    final nextSibling = img.nextElementSibling;
+    if (nextSibling != null && nextSibling.localName == 'noscript') {
+      final noscriptImg = html_parser
+          .parseFragment(nextSibling.innerHtml)
+          .querySelector('img');
+      if (noscriptImg != null) {
+        for (final attr in ['src', 'data-src', 'data-original']) {
+          final v = noscriptImg.attributes[attr];
+          if (_isRealImageUrl(v)) return _absUrl(_decodeEmbeddedUrl(v!));
+        }
+      }
+    }
     return null;
   }
 
@@ -256,11 +318,22 @@ class UniversalHtmlSource implements MangaSource {
     if (lower.startsWith('data:')) return false;
     if (lower.contains('placeholder') ||
         lower.contains('loading.') ||
+        lower.contains('spinner') ||
         lower.contains('blank.') ||
         lower.contains('/logo') ||
+        lower.contains('site-logo') ||
+        lower.contains('-logo.') ||
+        lower.contains('/banner') ||
+        lower.contains('banner.') ||
+        lower.contains('favicon') ||
         lower.contains('/icon') ||
         lower.contains('/avatar') ||
-        lower.contains('/ads')) {
+        lower.contains('/ads') ||
+        lower.contains('discord') ||
+        lower.contains('saweria') ||
+        lower.contains('trakteer') ||
+        lower.contains('qris') ||
+        lower.contains('/1x1.')) {
       return false;
     }
     if (lower.contains('.jpg') ||
@@ -277,12 +350,22 @@ class UniversalHtmlSource implements MangaSource {
     if (uri == null) return false;
     final value = '${uri.host}${uri.path}${uri.query}';
     return value.contains('/image') ||
+        value.contains('/_next/image') ||
+        value.contains('/cdn-cgi/image') ||
         value.contains('/img/') ||
+        value.contains('/imgproxy/') ||
+        value.contains('/media/') ||
+        value.contains('/storage/') ||
         value.contains('/uploads/') ||
         value.contains('/covers/') ||
         value.contains('/thumbnails/') ||
+        value.contains('/comic-img/') ||
+        value.contains('/manga-img/') ||
         value.contains('image_url=') ||
-        value.contains('imageurl=');
+        value.contains('imageurl=') ||
+        value.contains('url=') ||
+        value.contains('file=') ||
+        value.contains('img=');
   }
 
   @override
@@ -290,6 +373,7 @@ class UniversalHtmlSource implements MangaSource {
     try {
       return await _list(page: page);
     } catch (error) {
+      if (error is MangaSourceWebViewException) rethrow;
       try {
         final alternative = await _svelteKitFallback.fetchPopular(page);
         if (alternative.mangas.isNotEmpty) return alternative;
@@ -305,6 +389,7 @@ class UniversalHtmlSource implements MangaSource {
     try {
       return await _list(page: page, order: 'update');
     } catch (error) {
+      if (error is MangaSourceWebViewException) rethrow;
       try {
         final alternative = await _svelteKitFallback.fetchLatest(page);
         if (alternative.mangas.isNotEmpty) return alternative;
@@ -320,6 +405,7 @@ class UniversalHtmlSource implements MangaSource {
     try {
       return await _list(page: page, query: query);
     } catch (error) {
+      if (error is MangaSourceWebViewException) rethrow;
       try {
         final alternative = await _svelteKitFallback.fetchSearch(query, page);
         if (alternative.mangas.isNotEmpty) return alternative;
@@ -330,57 +416,127 @@ class UniversalHtmlSource implements MangaSource {
     }
   }
 
+  String _genreSlug(String raw) => raw
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+      .replaceAll(RegExp(r'^-+|-+$'), '');
+
   Future<SourceMangaPage> _list({
     required int page,
     String query = '',
     String order = 'popular',
   }) async {
     final urls = _listingCandidates(page: page, query: query, order: order);
+    final tried = <String>{};
     Object? lastError;
-    for (var i = 0; i < urls.length; i++) {
-      final url = urls[i];
-      try {
-        final document = await _getHtml(url);
-        final mangas = _parseMangaCards(document);
-        if (mangas.isNotEmpty) {
-          // Beberapa homepage SvelteKit memang valid, tapi hanya mengirim
-          // section ringkas (Soulscans misalnya 4 komik). Cek katalog penuh
-          // sebelum menganggap hasil kecil ini sudah final.
-          if (mangas.length < 20 && _looksLikeSvelteKitDocument(document)) {
-            try {
-              final alternative = query.trim().isNotEmpty
-                  ? await _svelteKitFallback.fetchSearch(query, page)
-                  : order == 'update'
-                  ? await _svelteKitFallback.fetchLatest(page)
-                  : await _svelteKitFallback.fetchPopular(page);
-              if (alternative.mangas.length > mangas.length) return alternative;
-            } catch (_) {
-              // Katalog SvelteKit tidak tersedia; pakai hasil HTML yang ada.
+    MangaSourceWebViewException? webViewError;
+    var consecutiveWebViewBlocks = 0;
+
+    Future<SourceMangaPage?> tryUrls(List<Uri> candidates) async {
+      for (var i = 0; i < candidates.length; i++) {
+        final url = candidates[i];
+        final absStr = _absUri(url).toString();
+        if (!tried.add(absStr)) continue;
+        try {
+          final document = await _getHtml(url);
+          consecutiveWebViewBlocks = 0;
+          final mangas = _parseMangaCards(document);
+          if (mangas.isNotEmpty) {
+            if (mangas.length < 20 && _looksLikeSvelteKitDocument(document)) {
+              try {
+                final alternative = query.trim().isNotEmpty
+                    ? await _svelteKitFallback.fetchSearch(query, page)
+                    : order == 'update'
+                    ? await _svelteKitFallback.fetchLatest(page)
+                    : await _svelteKitFallback.fetchPopular(page);
+                if (alternative.mangas.length > mangas.length) {
+                  return alternative;
+                }
+              } catch (_) {
+                // Katalog SvelteKit tidak tersedia; pakai hasil HTML yang ada.
+              }
+            }
+            return SourceMangaPage(
+              mangas: mangas,
+              hasNextPage: _hasNextPage(document),
+            );
+          }
+          if (i == 0 || _looksLikeJsShell(document)) {
+            final rendered = await _getRenderedHtml(url);
+            if (rendered != null) {
+              final renderedMangas = _parseMangaCards(rendered);
+              if (renderedMangas.isNotEmpty) {
+                return SourceMangaPage(
+                  mangas: renderedMangas,
+                  hasNextPage: _hasNextPage(rendered),
+                );
+              }
             }
           }
-          return SourceMangaPage(
-            mangas: mangas,
-            hasNextPage: _hasNextPage(document),
-          );
+        } catch (e) {
+          lastError = e;
+          if (e is MangaSourceWebViewException) {
+            webViewError ??= e;
+            consecutiveWebViewBlocks++;
+            // Jika 2 rute berturut-turut di domain ini terkena Cloudflare/403,
+            // langsung hentikan probing sisanya agar tidak menunggu timeout panjang.
+            if (consecutiveWebViewBlocks >= 2) break;
+          }
         }
-        if (i == 0 || _looksLikeJsShell(document)) {
-          final rendered = await _getRenderedHtml(url);
-          if (rendered != null) {
-            final renderedMangas = _parseMangaCards(rendered);
-            if (renderedMangas.isNotEmpty) {
+      }
+      return null;
+    }
+
+    final initialPage = await tryUrls(urls);
+    if (initialPage != null) return initialPage;
+
+    if (consecutiveWebViewBlocks >= 2 && webViewError != null) {
+      throw webViewError!;
+    }
+
+    // Lazy Homepage Self-Discovery: jika rute tebakan standar gagal & belum
+    // kena hard-block Cloudflare, baca `/` sekali untuk mengekstrak form
+    // search asli, link genre, dan link daftar komik dari menu situs.
+    if (consecutiveWebViewBlocks < 2 && _siteDiscovery == null) {
+      try {
+        final homeUri = Uri.parse(baseUrl).resolve('/');
+        if (!tried.contains(homeUri.toString())) {
+          final homeDoc = await _getHtml(homeUri);
+          tried.add(homeUri.toString());
+          final discoveredUrls = _discoveredCandidates(
+            page: page,
+            query: query,
+            order: order,
+          );
+          final discoveredPage = await tryUrls(discoveredUrls);
+          if (discoveredPage != null) return discoveredPage;
+
+          if (query.trim().isEmpty) {
+            final homeMangas = _parseMangaCards(homeDoc);
+            if (homeMangas.isNotEmpty) {
               return SourceMangaPage(
-                mangas: renderedMangas,
-                hasNextPage: _hasNextPage(rendered),
+                mangas: homeMangas,
+                hasNextPage: _hasNextPage(homeDoc),
               );
             }
           }
         }
       } catch (e) {
-        lastError = e;
+        lastError ??= e;
+        if (e is MangaSourceWebViewException) {
+          webViewError ??= e;
+        }
       }
     }
+
+    if (consecutiveWebViewBlocks >= 2 && webViewError != null) {
+      throw webViewError!;
+    }
+
     final apiPage = await _listFromApi(page: page, query: query, order: order);
     if (apiPage != null) return apiPage;
+    if (webViewError != null) throw webViewError!;
     throw MangaSourceException(
       'Struktur daftar komik $name belum dikenali'
       '${lastError == null ? '' : ': $lastError'}',
@@ -502,31 +658,214 @@ class UniversalHtmlSource implements MangaSource {
       'tags_ids': '[]',
       'adult': 'true',
     };
+    final wpParams = <String, String>{
+      'page': '$page',
+      'per_page': '24',
+      '_embed': '1',
+      if (query.isNotEmpty) 'search': query,
+      if (order == 'update') 'orderby': 'modified',
+      if (order == 'update') 'order': 'desc',
+    };
+    final startIndex = ((page - 1) * 24) + 1;
+    final bloggerLabel = query.trim().isNotEmpty
+        ? Uri.encodeComponent(query.trim())
+        : null;
     return [
       api.resolve('/query').replace(queryParameters: heanQuery),
       base.resolve('/query').replace(queryParameters: heanQuery),
       base.resolve('/api/query').replace(queryParameters: heanQuery),
-      base
-          .resolve('/wp-json/wp/v2/manga')
-          .replace(
-            queryParameters: {
-              'page': '$page',
-              'per_page': '24',
-              '_embed': '1',
-              if (query.isNotEmpty) 'search': query,
-              if (order == 'update') 'orderby': 'modified',
-              if (order == 'update') 'order': 'desc',
-            },
-          ),
+      base.resolve('/wp-json/wp/v2/manga').replace(queryParameters: wpParams),
+      base.resolve('/wp-json/wp/v2/posts').replace(queryParameters: wpParams),
       base.resolve('/api/manga').replace(queryParameters: common),
       base.resolve('/api/mangas').replace(queryParameters: common),
       base.resolve('/api/comics').replace(queryParameters: common),
       base.resolve('/api/series').replace(queryParameters: common),
+      base.resolve('/api/v1/manga').replace(queryParameters: common),
+      base.resolve('/api/v1/comics').replace(queryParameters: common),
+      base.resolve('/api/v1/series').replace(queryParameters: common),
       api.resolve('/manga').replace(queryParameters: common),
       api.resolve('/mangas').replace(queryParameters: common),
       api.resolve('/comics').replace(queryParameters: common),
       api.resolve('/series').replace(queryParameters: common),
+      if (bloggerLabel != null)
+        base
+            .resolve('/feeds/posts/default/-/$bloggerLabel')
+            .replace(
+              queryParameters: {
+                'alt': 'json',
+                'max-results': '24',
+                'start-index': '$startIndex',
+              },
+            ),
+      base
+          .resolve('/feeds/posts/default')
+          .replace(
+            queryParameters: {
+              'alt': 'json',
+              'max-results': '24',
+              'start-index': '$startIndex',
+              if (query.trim().isNotEmpty) 'q': query.trim(),
+            },
+          ),
     ];
+  }
+
+  void _extractSiteDiscovery(Document document) {
+    final base = Uri.parse(baseUrl);
+    Uri? searchAction;
+    String? searchParam;
+    final searchHidden = <String, String>{};
+    for (final form in document.querySelectorAll('form')) {
+      final inputs = form.querySelectorAll('input');
+      String? foundParam;
+      final hidden = <String, String>{};
+      for (final input in inputs) {
+        final type = (input.attributes['type'] ?? 'text').toLowerCase();
+        final nameAttr = input.attributes['name']?.trim() ?? '';
+        if (nameAttr.isEmpty) continue;
+        if (type == 'hidden') {
+          hidden[nameAttr] = input.attributes['value'] ?? '';
+          continue;
+        }
+        final placeholder = (input.attributes['placeholder'] ?? '').toLowerCase();
+        final lowerName = nameAttr.toLowerCase();
+        if (type == 'search' ||
+            const {'s', 'q', 'query', 'keyword', 'search', 'title', 'kata', 'term'}
+                .contains(lowerName) ||
+            placeholder.contains('cari') ||
+            placeholder.contains('search')) {
+          foundParam = nameAttr;
+        }
+      }
+      if (foundParam != null) {
+        final rawAction = form.attributes['action']?.trim();
+        searchAction = (rawAction == null || rawAction.isEmpty)
+            ? base
+            : base.resolve(rawAction);
+        searchParam = foundParam;
+        searchHidden
+          ..clear()
+          ..addAll(hidden);
+        break;
+      }
+    }
+
+    final genreLinks = <String, Uri>{};
+    final catalogLinks = <Uri>[];
+    final seenCatalog = <String>{};
+    for (final a in document.querySelectorAll('a[href]')) {
+      final href = a.attributes['href']?.trim() ?? '';
+      if (href.isEmpty || href.startsWith('#') || href.startsWith('javascript:')) {
+        continue;
+      }
+      final resolved = base.resolve(href);
+      if (resolved.host.toLowerCase() != base.host.toLowerCase()) continue;
+      final lowerHref = resolved.path.toLowerCase();
+      final text = a.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+      final lowerText = text.toLowerCase();
+
+      if (lowerHref.contains('/genre') ||
+          lowerHref.contains('/category/') ||
+          lowerHref.contains('/tag-') ||
+          lowerHref.contains('/tag/') ||
+          lowerHref.contains('/tags/')) {
+        if (text.isNotEmpty && text.length <= 36) {
+          genreLinks.putIfAbsent(lowerText, () => resolved);
+        }
+        final slugPart = _genreSlug(
+          resolved.pathSegments.reversed.firstWhere(
+            (s) => s.isNotEmpty,
+            orElse: () => '',
+          ),
+        );
+        if (slugPart.isNotEmpty) {
+          genreLinks.putIfAbsent(slugPart, () => resolved);
+        }
+        continue;
+      }
+
+      final isNavOrMenu =
+          a.parent?.localName == 'li' ||
+          a.parent?.localName == 'nav' ||
+          a.classes.any((c) => c.contains('nav') || c.contains('menu'));
+      if (isNavOrMenu &&
+          (lowerText.contains('daftar komik') ||
+              lowerText.contains('manga list') ||
+              lowerText.contains('komik list') ||
+              lowerText.contains('all manga') ||
+              lowerText.contains('popular') ||
+              lowerText.contains('populer') ||
+              lowerText.contains('terbaru') ||
+              lowerText.contains('latest') ||
+              lowerText.contains('update') ||
+              lowerText.contains('browse') ||
+              lowerText.contains('directory') ||
+              lowerHref == '/komik' ||
+              lowerHref == '/manga' ||
+              lowerHref == '/daftar-komik' ||
+              lowerHref == '/comics' ||
+              lowerHref == '/series')) {
+        if (seenCatalog.add(resolved.toString())) {
+          catalogLinks.add(resolved);
+        }
+      }
+    }
+
+    _siteDiscovery = _SiteDiscovery(
+      searchAction: searchAction,
+      searchParam: searchParam,
+      searchHiddenParams: searchHidden,
+      genreLinks: genreLinks,
+      catalogLinks: catalogLinks,
+    );
+  }
+
+  List<Uri> _discoveredCandidates({
+    required int page,
+    required String query,
+    required String order,
+  }) {
+    final discovery = _siteDiscovery;
+    if (discovery == null) return const [];
+    final urls = <Uri>[];
+    final cleanQuery = query.trim();
+    if (cleanQuery.isNotEmpty) {
+      final genreMatch =
+          discovery.genreLinks[cleanQuery.toLowerCase()] ??
+          discovery.genreLinks[_genreSlug(cleanQuery)];
+      if (genreMatch != null) {
+        urls.add(
+          page <= 1
+              ? genreMatch
+              : genreMatch.replace(
+                  queryParameters: {...genreMatch.queryParameters, 'page': '$page'},
+                ),
+        );
+      }
+      if (discovery.searchAction != null && discovery.searchParam != null) {
+        urls.add(
+          discovery.searchAction!.replace(
+            queryParameters: {
+              ...discovery.searchHiddenParams,
+              discovery.searchParam!: cleanQuery,
+              if (page > 1) 'page': '$page',
+            },
+          ),
+        );
+      }
+      return urls;
+    }
+
+    for (final cat in discovery.catalogLinks) {
+      urls.add(
+        page <= 1
+            ? cat
+            : cat.replace(
+                queryParameters: {...cat.queryParameters, 'page': '$page'},
+              ),
+      );
+    }
+    return urls;
   }
 
   List<Uri> _listingCandidates({
@@ -535,16 +874,26 @@ class UniversalHtmlSource implements MangaSource {
     required String order,
   }) {
     final base = Uri.parse(baseUrl);
-    if (query.trim().isNotEmpty) {
+    final discovered = _discoveredCandidates(
+      page: page,
+      query: query,
+      order: order,
+    );
+    final cleanQuery = query.trim();
+    if (cleanQuery.isNotEmpty) {
+      final slug = _genreSlug(cleanQuery);
+      final looksLikeGenre =
+          slug.isNotEmpty && cleanQuery.split(RegExp(r'\s+')).length <= 3;
       return [
+        ...discovered,
         base
             .resolve('/')
-            .replace(queryParameters: {'s': query, 'post_type': 'wp-manga'}),
+            .replace(queryParameters: {'s': cleanQuery, 'post_type': 'wp-manga'}),
         base
             .resolve('/')
             .replace(
               queryParameters: {
-                's': query,
+                's': cleanQuery,
                 if (_isToongod) 'post_type': 'wp-manga',
               },
             ),
@@ -552,32 +901,61 @@ class UniversalHtmlSource implements MangaSource {
             .resolve('/manga/')
             .replace(
               queryParameters: {
-                'title': query,
+                'title': cleanQuery,
                 'page': '$page',
                 'order': order,
               },
             ),
         base
             .resolve('/comic/')
-            .replace(queryParameters: {'s': query, 'page': '$page'}),
+            .replace(queryParameters: {'s': cleanQuery, 'page': '$page'}),
         base
             .resolve('/comics/')
-            .replace(queryParameters: {'s': query, 'page': '$page'}),
+            .replace(queryParameters: {'s': cleanQuery, 'page': '$page'}),
         base
             .resolve('/series/')
-            .replace(queryParameters: {'s': query, 'page': '$page'}),
+            .replace(queryParameters: {'s': cleanQuery, 'page': '$page'}),
         base
             .resolve('/search/')
-            .replace(queryParameters: {'q': query, 'page': '$page'}),
+            .replace(queryParameters: {'q': cleanQuery, 'page': '$page'}),
         base
             .resolve('/search')
-            .replace(queryParameters: {'keyword': query, 'page': '$page'}),
+            .replace(queryParameters: {'keyword': cleanQuery, 'page': '$page'}),
         base
             .resolve('/filterList')
-            .replace(queryParameters: {'keyword': query, 'page': '$page'}),
+            .replace(queryParameters: {'keyword': cleanQuery, 'page': '$page'}),
         base
             .resolve('/')
-            .replace(queryParameters: {'f_search': query, 'page': '${page - 1}'}),
+            .replace(
+              queryParameters: {'f_search': cleanQuery, 'page': '${page - 1}'},
+            ),
+        if (looksLikeGenre) ...[
+          base
+              .resolve(
+                page <= 1 ? '/genres/$slug/' : '/genres/$slug/page/$page/',
+              ),
+          base
+              .resolve(
+                page <= 1 ? '/genre/$slug/' : '/genre/$slug/page/$page/',
+              ),
+          base.resolve(
+            page <= 1
+                ? '/manga-genre/$slug/'
+                : '/manga-genre/$slug/page/$page/',
+          ),
+          base.resolve(
+            page <= 1 ? '/tag/$slug/' : '/tag/$slug/page/$page/',
+          ),
+          base
+              .resolve('/manga/')
+              .replace(queryParameters: {'genre[]': slug, 'page': '$page'}),
+          base
+              .resolve('/daftar-komik/')
+              .replace(queryParameters: {'genre': slug, 'page': '$page'}),
+          base
+              .resolve('/series/')
+              .replace(queryParameters: {'genre': slug, 'page': '$page'}),
+        ],
       ];
     }
     return [
@@ -589,6 +967,7 @@ class UniversalHtmlSource implements MangaSource {
                 'm_orderby': order == 'update' ? 'latest' : 'trending',
               },
             ),
+      ...discovered,
       base
           .resolve(page <= 1 ? '/manga/' : '/manga/page/$page/')
           .replace(
@@ -687,7 +1066,155 @@ class UniversalHtmlSource implements MangaSource {
       if (manga == null || !seen.add(manga.url)) continue;
       result.add(manga);
     }
+    if (result.length >= 4) return result.take(40).toList();
+
+    for (final manga in _parseHeuristicCards(document)) {
+      if (seen.add(manga.url)) result.add(manga);
+    }
     return result.take(40).toList();
+  }
+
+  /// Heuristic Structural Card Finder: untuk situs modern (Tailwind, Astro,
+  /// Next/React obfuscated classes) yang tidak memakai selector tema WordPress.
+  /// Mengelompokkan elemen berulang yang punya pasangan link + gambar + judul
+  /// di luar header/nav/footer.
+  List<SourceManga> _parseHeuristicCards(Document document) {
+    final baseHost = Uri.tryParse(baseUrl)?.host.toLowerCase() ?? '';
+    const ignoredPaths = [
+      '/login',
+      '/register',
+      '/signup',
+      '/signin',
+      '/auth',
+      '/bookmark',
+      '/profile',
+      '/account',
+      '/privacy',
+      '/terms',
+      '/dmca',
+      '/contact',
+      '/faq',
+      '/about',
+      '/donate',
+      '/genre',
+      '/tag',
+      '/category',
+    ];
+
+    final grouped = <Element, List<SourceManga>>{};
+    final seenUrls = <String>{};
+
+    for (final a in document.querySelectorAll('a[href]')) {
+      final rawHref = a.attributes['href']?.trim() ?? '';
+      if (rawHref.isEmpty ||
+          rawHref.startsWith('#') ||
+          rawHref.startsWith('javascript:') ||
+          rawHref.startsWith('mailto:')) {
+        continue;
+      }
+      final resolvedUri = Uri.tryParse(baseUrl)?.resolve(rawHref);
+      if (resolvedUri == null) continue;
+      if (baseHost.isNotEmpty &&
+          resolvedUri.host.toLowerCase() != baseHost &&
+          !resolvedUri.host.toLowerCase().endsWith('.$baseHost')) {
+        continue;
+      }
+      final lowerPath = resolvedUri.path.toLowerCase();
+      if (lowerPath == '/' ||
+          lowerPath.isEmpty ||
+          ignoredPaths.any((p) => lowerPath.contains(p))) {
+        continue;
+      }
+
+      // Abaikan link di dalam header/nav/footer.
+      var inChrome = false;
+      Element? p = a.parent;
+      while (p != null) {
+        final tag = p.localName?.toLowerCase();
+        if (tag == 'header' || tag == 'nav' || tag == 'footer') {
+          inChrome = true;
+          break;
+        }
+        p = p.parent;
+      }
+      if (inChrome) continue;
+
+      // Cari container kartu (anchor itu sendiri atau parent <= 2 tingkat yang masih ringkas)
+      Element? cardContainer = a;
+      if (cardContainer.querySelector('img') == null) {
+        final parent1 = a.parent;
+        if (parent1 != null &&
+            parent1.localName != 'body' &&
+            parent1.querySelector('img') != null &&
+            parent1.querySelectorAll('a').length <= 4) {
+          cardContainer = parent1;
+        } else {
+          final parent2 = parent1?.parent;
+          if (parent2 != null &&
+              parent2.localName != 'body' &&
+              parent2.querySelector('img') != null &&
+              parent2.querySelectorAll('a').length <= 4) {
+            cardContainer = parent2;
+          }
+        }
+      }
+      final img = cardContainer.querySelector('img');
+      if (img == null) continue;
+      final thumb = _imgAttr(img);
+      if (thumb == null) continue;
+
+      final absUrl = resolvedUri.toString();
+      if (!seenUrls.add(absUrl)) continue;
+
+      final title =
+          cardContainer
+              .querySelector('h1, h2, h3, h4, h5, .title, [class*="title"], strong')
+              ?.text
+              .trim()
+              .replaceAll(RegExp(r'\s+'), ' ')
+              .ifEmptyNull() ??
+          a.attributes['title']?.trim().ifEmptyNull() ??
+          img.attributes['alt']?.trim().ifEmptyNull() ??
+          a.text.trim().replaceAll(RegExp(r'\s+'), ' ').ifEmptyNull();
+      if (title == null || title.length < 2 || title.length > 150) continue;
+
+      final lowerTitle = title.toLowerCase();
+      if (_looksLikeChapter(title, rawHref) ||
+          lowerTitle == 'home' ||
+          lowerTitle == 'next' ||
+          lowerTitle == 'previous' ||
+          lowerTitle.startsWith('ch.') ||
+          lowerTitle.startsWith('chapter ')) {
+        continue;
+      }
+
+      // Naik ke parent grid/list container bila tiap card dibungkus wrapper <div>/<li> sendiri.
+      var groupParent = cardContainer.parent ?? cardContainer;
+      if (groupParent.localName != 'body' &&
+          groupParent.querySelectorAll('a').length <= 3 &&
+          groupParent.parent != null &&
+          groupParent.parent!.localName != 'body') {
+        groupParent = groupParent.parent!;
+      }
+      grouped.putIfAbsent(groupParent, () => []).add(
+        SourceManga(
+          url: absUrl,
+          title: title,
+          thumbnailUrl: thumb,
+          headers: _headersForAsset(thumb),
+        ),
+      );
+    }
+
+    // Prioritaskan container berulang (>= 2 kartu sejenis di container yang sama)
+    final bestGroups = grouped.values.toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    final out = <SourceManga>[];
+    for (final group in bestGroups) {
+      if (group.length < 2 && out.isNotEmpty) continue;
+      out.addAll(group);
+    }
+    return out.length >= 2 ? out : const [];
   }
 
   List<Object?> _embeddedJsonValues(Document document) {
@@ -713,8 +1240,13 @@ class UniversalHtmlSource implements MangaSource {
               raw.contains('__INITIAL_STATE__') ||
               raw.contains('__APOLLO_STATE__') ||
               raw.contains('__NEXT_DATA__') ||
+              raw.contains('__next_f') ||
+              raw.contains('__PRELOADED_STATE__') ||
+              raw.contains('__DATA__') ||
+              raw.contains('__APP_DATA__') ||
               raw.contains('pageProps') ||
               raw.contains('manga') ||
+              raw.contains('series') ||
               raw.contains('chapter'))) {
         continue;
       }
@@ -739,6 +1271,11 @@ class UniversalHtmlSource implements MangaSource {
       '__INITIAL_STATE__',
       'window.__APOLLO_STATE__',
       '__APOLLO_STATE__',
+      'window.__PRELOADED_STATE__',
+      '__PRELOADED_STATE__',
+      'window.__DATA__',
+      'window.__APP_DATA__',
+      'window.__MANGA__',
     ]) {
       final markerIndex = raw.indexOf(marker);
       if (markerIndex < 0) continue;
@@ -747,6 +1284,35 @@ class UniversalHtmlSource implements MangaSource {
       final end = _matchingJsonEnd(raw, start);
       if (end > start) candidates.add(raw.substring(start, end + 1));
     }
+
+    // Next.js App Router (RSC) flight payload: self.__next_f.push([1,"..."])
+    if (raw.contains('__next_f.push')) {
+      for (final match in RegExp(
+        r'__next_f\.push\(\[\s*\d+\s*,\s*"((?:\\.|[^"\\])*)"\s*\]\)',
+      ).allMatches(raw)) {
+        final encoded = match.group(1);
+        if (encoded == null || encoded.length < 20) continue;
+        try {
+          final unescaped = jsonDecode('"$encoded"');
+          if (unescaped is String &&
+              (unescaped.contains('"manga') ||
+                  unescaped.contains('"series') ||
+                  unescaped.contains('"chapters') ||
+                  unescaped.contains('"pages') ||
+                  unescaped.contains('"images') ||
+                  unescaped.contains('"slug"'))) {
+            final start = unescaped.indexOf(RegExp(r'[\{\[]'));
+            if (start >= 0) {
+              final end = _matchingJsonEnd(unescaped, start);
+              if (end > start) {
+                candidates.add(unescaped.substring(start, end + 1));
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
     final firstObject = raw.indexOf('{');
     if (firstObject >= 0 &&
         (raw.contains('"manga"') ||
@@ -868,6 +1434,7 @@ class UniversalHtmlSource implements MangaSource {
           'href',
           'path',
           'rendered',
+          r'$t',
           'source_url',
           'sourceurl',
           'value',
@@ -927,8 +1494,22 @@ class UniversalHtmlSource implements MangaSource {
       );
       if (title == null || title.length < 2 || title.length > 180) continue;
       var href = _valueString(
-        _mapValue(map, const ['url', 'href', 'link', 'permalink', 'path']),
+        _mapValue(map, const ['url', 'href', 'permalink', 'path']),
       );
+      if (href == null) {
+        final rawLink = _mapValue(map, const ['link']);
+        if (rawLink is List) {
+          for (final item in rawLink.whereType<Map>()) {
+            if (item['rel'] == 'alternate' && item['href'] is String) {
+              href = item['href'] as String;
+              break;
+            }
+          }
+          href ??= _valueString(rawLink);
+        } else {
+          href = _valueString(rawLink);
+        }
+      }
       final slug = _valueString(
         _mapValue(map, const ['slug', 'series_slug', 'manga_slug']),
       );
@@ -946,7 +1527,7 @@ class UniversalHtmlSource implements MangaSource {
       }
       if (href == null || href.startsWith('data:')) continue;
 
-      final image = _valueString(
+      var image = _valueString(
         _mapValue(map, const [
           'cover',
           'coverurl',
@@ -954,6 +1535,7 @@ class UniversalHtmlSource implements MangaSource {
           'thumbnail',
           'thumbnailurl',
           'thumbnail_url',
+          r'media$thumbnail',
           'featured_image',
           'featuredimage',
           'featured_media_url',
@@ -966,9 +1548,22 @@ class UniversalHtmlSource implements MangaSource {
           'poster',
         ]),
       );
+      final isBloggerEntry =
+          map.containsKey(r'media$thumbnail') ||
+          (map['title'] is Map && (map['title'] as Map).containsKey(r'$t'));
+      if (image == null && isBloggerEntry) {
+        final contentHtml = _valueString(_mapValue(map, const ['content']));
+        if (contentHtml != null) {
+          final firstImg = html_parser
+              .parseFragment(contentHtml)
+              .querySelector('img');
+          if (firstImg != null) image = _imgAttr(firstImg);
+        }
+      }
       final contentUrl = _absUrl(href);
       final path = Uri.tryParse(contentUrl)?.path.toLowerCase() ?? '';
       final looksLikeContent =
+          isBloggerEntry ||
           path.contains('/manga') ||
           path.contains('/comic') ||
           path.contains('/komik') ||
@@ -1887,36 +2482,102 @@ class UniversalHtmlSource implements MangaSource {
       'div[class*="chapter"] img, div[class*="page"] img, noscript img',
     );
     for (final img in imgs) {
+      if (_isInChromeElement(img)) continue;
       final url = _imgAttr(img);
       if (url == null || !seen.add(url)) continue;
       pages.add(
         SourcePage(index: pages.length, imageUrl: url, headers: pageHeaders),
       );
     }
-    for (final element in document.querySelectorAll(
-      'picture source[srcset], link[rel=preload][as=image], '
-      'meta[property="og:image"], meta[name="twitter:image"], '
-      'a[href*=".jpg"], a[href*=".jpeg"], a[href*=".png"], '
-      'a[href*=".webp"], a[href*=".avif"]',
-    )) {
-      final raw =
-          element.attributes['srcset']
-              ?.split(',')
-              .first
-              .trim()
-              .split(' ')
-              .first ??
-          element.attributes['href'] ??
-          element.attributes['content'];
-      if (!_isRealImageUrl(raw)) continue;
-      final url = _absUrl(_decodeEmbeddedUrl(raw!));
-      if (!seen.add(url)) continue;
-      pages.add(
-        SourcePage(index: pages.length, imageUrl: url, headers: pageHeaders),
-      );
+    if (pages.length < 2) {
+      pages.addAll(_heuristicReaderImages(document, seen, pageHeaders));
     }
-    for (final embeddedUrl in _embeddedImageUrls(document)) {
-      final url = _absUrl(embeddedUrl);
+    if (pages.isEmpty) {
+      for (final element in document.querySelectorAll(
+        'picture source[srcset], link[rel=preload][as=image], '
+        'meta[property="og:image"], meta[name="twitter:image"], '
+        'a[href*=".jpg"], a[href*=".jpeg"], a[href*=".png"], '
+        'a[href*=".webp"], a[href*=".avif"]',
+      )) {
+        final raw =
+            element.attributes['srcset']
+                ?.split(',')
+                .first
+                .trim()
+                .split(' ')
+                .first ??
+            element.attributes['href'] ??
+            element.attributes['content'];
+        if (!_isRealImageUrl(raw)) continue;
+        final url = _absUrl(_decodeEmbeddedUrl(raw!));
+        if (!seen.add(url)) continue;
+        pages.add(
+          SourcePage(index: pages.length, imageUrl: url, headers: pageHeaders),
+        );
+      }
+      for (final embeddedUrl in _embeddedImageUrls(document)) {
+        final url = _absUrl(embeddedUrl);
+        if (!seen.add(url)) continue;
+        pages.add(
+          SourcePage(index: pages.length, imageUrl: url, headers: pageHeaders),
+        );
+      }
+    }
+    return pages;
+  }
+
+  bool _isInChromeElement(Element el) {
+    Element? ancestor = el.parent;
+    while (ancestor != null) {
+      final tag = ancestor.localName?.toLowerCase();
+      final cls = (ancestor.attributes['class'] ?? '').toLowerCase();
+      final id = (ancestor.attributes['id'] ?? '').toLowerCase();
+      if (tag == 'header' ||
+          tag == 'nav' ||
+          tag == 'footer' ||
+          cls.contains('sidebar') ||
+          cls.contains('comment') ||
+          cls.contains('related') ||
+          id.contains('comment') ||
+          id.contains('sidebar')) {
+        return true;
+      }
+      ancestor = ancestor.parent;
+    }
+    return false;
+  }
+
+  /// Heuristic Reader Image Density Finder: bila halaman baca tidak memakai
+  /// class/id reader standar (mis. Tailwind CSS acak `.flex.flex-col`), cari
+  /// container di luar nav/header/footer yang punya kepadatan gambar terbanyak.
+  List<SourcePage> _heuristicReaderImages(
+    Document document,
+    Set<String> seen,
+    Map<String, String> pageHeaders,
+  ) {
+    final byParent = <Element, List<String>>{};
+    for (final img in document.querySelectorAll('img')) {
+      if (_isInChromeElement(img)) continue;
+
+      final url = _imgAttr(img);
+      if (url == null) continue;
+      final container = img.parent ?? img;
+      // Naik ke parent div/main/section/article jika gambar dibungkus <a>/<figure>/<p>
+      final group = (container.localName == 'a' ||
+              container.localName == 'p' ||
+              container.localName == 'figure' ||
+              container.localName == 'picture')
+          ? (container.parent ?? container)
+          : container;
+      byParent.putIfAbsent(group, () => []).add(url);
+    }
+    if (byParent.isEmpty) return const [];
+    final sortedGroups = byParent.entries.toList()
+      ..sort((a, b) => b.value.length.compareTo(a.value.length));
+    final best = sortedGroups.first.value;
+    if (best.length < 2) return const [];
+    final pages = <SourcePage>[];
+    for (final url in best) {
       if (!seen.add(url)) continue;
       pages.add(
         SourcePage(index: pages.length, imageUrl: url, headers: pageHeaders),
@@ -1924,6 +2585,22 @@ class UniversalHtmlSource implements MangaSource {
     }
     return pages;
   }
+}
+
+class _SiteDiscovery {
+  const _SiteDiscovery({
+    this.searchAction,
+    this.searchParam,
+    this.searchHiddenParams = const {},
+    this.genreLinks = const {},
+    this.catalogLinks = const [],
+  });
+
+  final Uri? searchAction;
+  final String? searchParam;
+  final Map<String, String> searchHiddenParams;
+  final Map<String, Uri> genreLinks;
+  final List<Uri> catalogLinks;
 }
 
 extension _StringExt on String {

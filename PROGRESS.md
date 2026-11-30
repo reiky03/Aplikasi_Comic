@@ -5356,3 +5356,51 @@ Verifikasi:
 4. **Verifikasi**:
    - `flutter analyze`: Nol issue (0 errors, 0 warnings).
    - `flutter test -j 1`: 210/210 tests lulus (3 skipped).
+
+---
+
+### 2026-11-30 (Part 2) — Audit Performa, Perbaikan Bug Stabilitas UI & Mesin Parsing Multi-Website Fleksibel
+
+**Kebutuhan User**:
+- "pastikan kembali peroframnya aman dan lancar serta bisa aman dan tanpa bug serta tambahkan metode parsing yang lebih fleksibel untuk buka banayk website komik"
+
+**Temuan Audit Performa & Bug**:
+1. **Premature Search & Debounce Race Condition (`source_detail_screen.dart`)**:
+   - Mengetik huruf pertama di tab Populer langsung memanggil `_switchTab` tanpa debounce (mengirim request tidak lengkap setiap kali pindah ke tab Search).
+   - `_selectGenre`, `_switchTab`, `_refresh`, dan `_retry` belum membatalkan `_searchDebounce`, berisiko menimpa hasil terbaru jika timer 500ms masih berjalan.
+2. **Risiko Duplicate `ValueKey` Crash**:
+   - `_loadDiscover` (halaman 1) belum memakai `mergeDiscoverResults` deduplikasi sehingga HTML dengan kartu komik kembar (mis. carousel + list) bisa memicu `DuplicateKeysFoundException`.
+   - Daftar chapter di `comic_detail_screen.dart` belum memakai index suffix pada `ValueKey`, berisiko bentrok jika sumber mengembalikan URL chapter duplikat.
+3. **Alokasi & Perhitungan Redundan saat `build()` / Scroll**:
+   - `_quickGenres` dan `_allGenres` mengalokasi ulang list dan melakukan `.sort()` setiap frame rebuild.
+   - `_DiscoverCard` menghitung `MediaQuery.sizeOf` dan `devicePixelRatioOf` di setiap item grid, bukannya sekali di parent `GridView.builder`.
+   - Filter Bottom Sheet menggunakan `TextField` inline tanpa `StatefulWidget` controller tersendiri yang di-dispose rapi.
+   - `_ChapterRow` di `comic_detail_screen.dart` belum terisolasi `RepaintBoundary`, dan `libraryProvider` di-watch ganda.
+4. **Bombardir Request saat Kena Cloudflare & Kaku saat Buka Web Baru (`universal_html_source.dart`)**:
+   - Sebelumnya jika website memblokir dengan HTTP 403/Cloudflare, `_list` tetap mencoba 20+ endpoint HTML, semua endpoint JSON API, dan fallback SvelteKit (total ~23–40 request gagal beruntun), membuat UI menunggu lama.
+   - Situs dengan Tailwind CSS acak, Next.js App Router (`self.__next_f.push`), Blogger/Blogspot, atau routing genre/search kustom tidak terbaca jika tidak cocok selector statis.
+
+**Solusi & Tindakan**:
+1. **Hardening Stabilitas & Performa UI**:
+   - [`source_detail_screen.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/features/browse/source_detail_screen.dart):
+     * Memoize `_quickGenres` dan `_allGenres` (static sorted list + cache berdasarkan `_selectedGenre`).
+     * Terapkan debounce konsisten saat auto-switch ke tab Search, serta batalkan `_searchDebounce` di seluruh transisi tab/genre/refresh/retry.
+     * Deduplikasi `_discoverResults` halaman 1 lewat `mergeDiscoverResults`.
+     * Hitung `cacheWidth` sekali di level `GridView.builder`, lalu teruskan ke `_DiscoverCard`.
+     * Ekstrak `_GenreFilterSheet` sebagai `StatefulWidget` dengan `TextEditingController` yang di-dispose aman dan tombol clear.
+   - [`comic_detail_screen.dart`](file:///Users/reikypratama/aplikasi_komik/aplikasi_comic/lib/features/detail/comic_detail_screen.dart):
+     * Watch `libraryProvider` sekali saja di `build()`.
+     * Bungkus setiap `_ChapterRow` dengan `RepaintBoundary` + `ValueKey` unik (`'${url ?? num}_$i'`).
+2. **Metode Parsing Multi-Website Lebih Fleksibel (`universal_html_source.dart`, `mangathemesia_source.dart`, `madara_source.dart`)**:
+   - **Short-Lived HTML Cache (`_htmlCache`, max 10 entry, TTL 45s)**: Mencegah fetch ulang halaman yang baru saja dibuka.
+   - **Cloudflare Early-Exit**: Melempar `MangaSourceWebViewException` secara instan begitu 2 rute domain terkonfirmasi Cloudflare 403, tanpa membuang waktu puluhan request API/fallback.
+   - **Homepage Self-Discovery (`_extractSiteDiscovery`)**: Secara otomatis mengekstrak `<form>` search (`action`, `input name`, hidden params seperti `post_type`), link navigasi katalog, dan link genre/tag asli (`/genre`, `/tag-`, `/category/`) langsung dari beranda website jika tebakan awal belum cocok.
+   - **Heuristic Structural Card Finder (`_parseHeuristicCards`)**: Menemukan grid komik berulang pada situs React/Astro/Tailwind CSS ber-class acak (`div.grid`, `div.rounded`, dst) berdasarkan pasangan `<a>` + `<img>` + judul di luar `header/nav/footer`.
+   - **Heuristic Reader Image Density Finder (`_heuristicReaderImages`)**: Memindai kepadatan `<img>` valid di luar chrome halaman bila situs tidak memakai class `#readerarea`/`.reading-content`, lengkap dengan dukungan `<noscript>` fallback, `data-srcset` resolusi tertinggi, dan jalur CDN modern (`/_next/image`, `/cdn-cgi/image`, `?file=`, `?img=`).
+   - **Next.js App Router RSC & Blogger JSON Feed & WP Posts API**: Ekstraktor payload `self.__next_f.push`, state global tambahan, `/feeds/posts/default?alt=json`, dan `/wp-json/wp/v2/posts`.
+   - **Genre-Aware Fallback pada `MangaThemesiaSource` & `MadaraSource`**: Otomatis mencoba `/genres/<slug>/`, `/manga/?genre[]=<slug>`, `/daftar-komik/?genre=<slug>`, dan `/manga-genre/<slug>/` saat pencarian teks kosong.
+3. **Verifikasi**:
+   - Penambahan unit test di `universal_html_source_test.dart` (+6 test baru: Tailwind heuristic cards, Next.js RSC `__next_f`, Blogger feed, Homepage self-discovery, Heuristic reader density + `<noscript>`, Cloudflare early-exit), `mangathemesia_source_test.dart`, `madara_source_test.dart`, dan 2 Widget Test UI di `source_detail_screen_test.dart`.
+   - `flutter analyze`: Nol issue (0 errors, 0 warnings).
+   - `flutter test -j 1`: 220/220 unit & widget test lulus 100% (3 skipped).
+   - `flutter build web --dart-define=FAKE_AUTH=true --no-web-resources-cdn`: Berhasil compile (`✓ Built build/web`, Wasm dry run succeeded).

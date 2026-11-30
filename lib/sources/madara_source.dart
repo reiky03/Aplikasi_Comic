@@ -122,6 +122,31 @@ class MadaraSource implements MangaSource {
         return loaded;
       }
     }
+    if (query.trim().isNotEmpty) {
+      final slug = query
+          .trim()
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+          .replaceAll(RegExp(r'^-+|-+$'), '');
+      if (slug.isNotEmpty) {
+        final pagePath = page <= 1 ? '' : 'page/$page/';
+        for (final path in [
+          '/$_mangaPath-genre/$slug/$pagePath',
+          '/genre/$slug/$pagePath',
+        ]) {
+          try {
+            final gDoc = _document(await _get(_resolve(path)));
+            final gMangas = _parseCards(gDoc);
+            if (gMangas.isNotEmpty) {
+              return SourceMangaPage(
+                mangas: gMangas,
+                hasNextPage: _hasNextPage(gDoc),
+              );
+            }
+          } catch (_) {}
+        }
+      }
+    }
     throw MangaSourceException('Katalog Madara $name belum dikenali.');
   }
 
@@ -238,12 +263,16 @@ class MadaraSource implements MangaSource {
       'data-lazy-src',
       'data-cfsrc',
       'data-manga-src',
+      'data-original',
+      'data-lazy',
+      'data-lazyload',
+      'data-srcset',
       'srcset',
       'src',
     ]) {
       var value = image.attributes[attribute]?.trim();
       if (value == null || value.isEmpty || value.startsWith('data:')) continue;
-      if (attribute == 'srcset') {
+      if (attribute == 'srcset' || attribute == 'data-srcset') {
         final candidates = value
             .split(',')
             .map((part) => part.trim().split(RegExp(r'\s+')).first)

@@ -85,16 +85,25 @@ class MangaThemesiaSource implements MangaSource {
       'data-original',
       'data-url',
       'data-lazy',
+      'data-lazyload',
       'data-image',
       'data-thumb',
+      'data-full-url',
       'data-src-retina',
+      'data-srcset',
       'srcset',
       'src',
     ]) {
       var v = img.attributes[attr];
       if (v == null) continue;
-      if (attr == 'srcset') {
-        v = v.split(',').first.trim().split(' ').first;
+      if (attr == 'srcset' || attr == 'data-srcset') {
+        final candidates = v
+            .split(',')
+            .map((part) => part.trim().split(RegExp(r'\s+')).first)
+            .where((part) => part.isNotEmpty)
+            .toList();
+        if (candidates.isEmpty) continue;
+        v = candidates.last;
       }
       if (_isRealImageUrl(v)) return _absUrl(v);
     }
@@ -114,25 +123,8 @@ class MangaThemesiaSource implements MangaSource {
     return true;
   }
 
-  Future<SourceMangaPage> _search({
-    required int page,
-    String query = '',
-    required String order,
-  }) async {
-    Uri url = Uri.parse('$baseUrl/manga/').replace(
-      queryParameters: {'title': query, 'page': '$page', 'order': order},
-    );
-    Document document;
-    try {
-      document = await _getHtml(url);
-    } catch (_) {
-      // Fallback untuk varian Komikcast yang menggunakan /daftar-komik/
-      url = Uri.parse('$baseUrl/daftar-komik/').replace(
-        queryParameters: {'title': query, 'page': '$page', 'sortby': order},
-      );
-      document = await _getHtml(url);
-    }
-    var mangas = document
+  List<SourceManga> _extractCards(Document document) {
+    return document
         .querySelectorAll(
           '.utao .uta .imgu, .listupd .bs .bsx, .listo .bs .bsx, '
           '.listupd .komiklist-item, .animepost, .film-list .item',
@@ -155,42 +147,74 @@ class MangaThemesiaSource implements MangaSource {
         })
         .whereType<SourceManga>()
         .toList();
+  }
+
+  Future<SourceMangaPage> _search({
+    required int page,
+    String query = '',
+    required String order,
+  }) async {
+    final cleanQuery = query.trim();
+    Uri url = Uri.parse('$baseUrl/manga/').replace(
+      queryParameters: {'title': cleanQuery, 'page': '$page', 'order': order},
+    );
+    Document document;
+    try {
+      document = await _getHtml(url);
+    } catch (_) {
+      // Fallback untuk varian Komikcast yang menggunakan /daftar-komik/
+      url = Uri.parse('$baseUrl/daftar-komik/').replace(
+        queryParameters: {'title': cleanQuery, 'page': '$page', 'sortby': order},
+      );
+      document = await _getHtml(url);
+    }
+    var mangas = _extractCards(document);
 
     // Jika /manga/ menghasilkan kosong, coba cek katalog Komikcast di /daftar-komik/
     if (mangas.isEmpty && !url.path.contains('daftar-komik')) {
       try {
         final altUrl = Uri.parse('$baseUrl/daftar-komik/').replace(
-          queryParameters: {'title': query, 'page': '$page', 'sortby': order},
+          queryParameters: {'title': cleanQuery, 'page': '$page', 'sortby': order},
         );
         final altDoc = await _getHtml(altUrl);
-        final altMangas = altDoc
-            .querySelectorAll(
-              '.utao .uta .imgu, .listupd .bs .bsx, .listo .bs .bsx, '
-              '.listupd .komiklist-item, .animepost, .film-list .item',
-            )
-            .map((el) {
-              final a = el.querySelector('a');
-              final img = el.querySelector('img');
-              final href = a?.attributes['href']?.trim() ?? '';
-              if (href.isEmpty) return null;
-              final title =
-                  el.querySelector('.tt, h4, h3, .title')?.text.trim() ??
-                  a?.attributes['title']?.trim() ??
-                  a?.text.trim() ??
-                  '';
-              return SourceManga(
-                url: _absUrl(href),
-                title: title.isEmpty ? 'Untitled' : title,
-                thumbnailUrl: img == null ? null : _imgAttr(img),
-              );
-            })
-            .whereType<SourceManga>()
-            .toList();
+        final altMangas = _extractCards(altDoc);
         if (altMangas.isNotEmpty) {
           mangas = altMangas;
           document = altDoc;
         }
       } catch (_) {}
+    }
+
+    // Jika pencarian masih kosong & user mencari genre (1-3 kata), coba URL genre MangaThemesia
+    if (mangas.isEmpty && cleanQuery.isNotEmpty) {
+      final slug = cleanQuery
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+          .replaceAll(RegExp(r'^-+|-+$'), '');
+      if (slug.isNotEmpty) {
+        final genreCandidates = [
+          Uri.parse(
+            page <= 1 ? '$baseUrl/genres/$slug/' : '$baseUrl/genres/$slug/page/$page/',
+          ),
+          Uri.parse('$baseUrl/manga/').replace(
+            queryParameters: {'genre[]': slug, 'page': '$page', 'order': 'popular'},
+          ),
+          Uri.parse('$baseUrl/daftar-komik/').replace(
+            queryParameters: {'genre': slug, 'page': '$page'},
+          ),
+        ];
+        for (final gUrl in genreCandidates) {
+          try {
+            final gDoc = await _getHtml(gUrl);
+            final gMangas = _extractCards(gDoc);
+            if (gMangas.isNotEmpty) {
+              mangas = gMangas;
+              document = gDoc;
+              break;
+            }
+          } catch (_) {}
+        }
+      }
     }
 
     final hasNextPage =
